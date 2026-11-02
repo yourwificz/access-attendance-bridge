@@ -2,7 +2,20 @@
 
 Collect UniFi Access events and deliver them to time-tracking, attendance, and school systems through modular connectors.
 
-**Status:** project specification. No runnable bridge or production-ready connectors yet.
+**Status:** read-only historical-log diagnostic spike with synthetic tests. No live
+controller validation, durable collector, or destination connector yet.
+
+## Read-only diagnostic
+
+Python 3.11+, standard library only. Supply `UNIFI_ACCESS_TOKEN` securely and run
+`python3 -m attendance_bridge --help`. The command requires an explicit HTTPS
+origin, console scope, and start/end window; it validates every page and prints
+aggregate diagnostics. It verifies TLS and fails visibly on partial retrieval.
+See [usage and remaining live checks](docs/read-only-spike.md) and the
+[client decision](docs/library-assessment.md).
+
+Run synthetic tests with `python3 -m unittest discover -v` (OpenSSL and local
+loopback sockets required). No iTop writes or UniFi configuration changes occur.
 
 ## First milestone
 
