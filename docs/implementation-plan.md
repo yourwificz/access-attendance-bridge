@@ -1,97 +1,110 @@
 # Implementation plan
 
+Build the source-collection bridge first. UniFi Access is the initial source.
+Destination connectors and destination-specific business behavior are separate
+future work; the current bridge must not depend on a destination system.
+
 ## 1. Read-only source spike
 
-Collect a bounded historical window from a test UniFi Access console. Configure base URL explicitly from that installation's API documentation; do not assume a universal API port.
+Collect a bounded historical window from a test UniFi Access console. Configure
+the base URL explicitly from that installation's API documentation; do not assume
+a universal API port.
 
 Verify:
-- console and application version;
-- timestamp units, event IDs, actor identifiers, result, authentication method, door and reader identifiers;
-- whether direction is present or can be established from a specific reader;
-- pagination, ordering, interval boundary semantics, and available history;
-- successful credential use versus denied access, remote unlocks, anonymous exit buttons, and scheduled unlocks.
 
-Output a redacted diagnostic summary. Synthetic fixtures should preserve schema without retaining real identities or credential data. Raw capture, if needed, must be explicitly enabled, stored outside Git, and access restricted.
+- Console and application versions.
+- Source event IDs, timestamp units and precision, actor identifiers, results,
+  authentication methods, and door/reader fields.
+- Event type codes, including visitor calls and unsuccessful attempts returned
+  by the queried topic. Keep unsupported and unclassified records visible.
+- Whether direction is explicitly present; never infer it by alternating events.
+- Pagination, ordering, interval boundaries, overlapping queries, and available
+  history.
+- Successful access, denied attempts, remote unlocks, anonymous exit buttons, and
+  scheduled unlocks against labeled examples.
 
-Acceptance: the selected source client retrieves all pages of a known window and fails visibly on partial retrieval. Record the evaluated client revision and the actual controller version.
+Emit redacted aggregate diagnostics. Use synthetic fixtures; never commit real
+identifiers or raw source events. Any explicitly authorized raw capture must
+remain outside Git with restricted access and a defined deletion policy.
 
-## 2. Controlled iTop write spike
+Acceptance: retrieve all reported pages of a bounded window and fail visibly on
+partial retrieval. Record the evaluated client revision, actual installation
+versions, live findings, and remaining checks. See [the spike guide](read-only-spike.md)
+for implemented behavior and results.
 
-Inspect the installed Time Tracking model; do not assume it matches the repository reference:
-https://github.com/yourwificz/itop-time-tracking
+## 2. Connector-neutral event contract
 
-Use the standard iTop API and an explicitly configured existing Activity. Do not create a ticket or Activity for every event.
+Define a versioned event contract based on the validated source data. The current
+in-memory `Event` is a diagnostic model, not a finalized public connector API.
 
-Proposed TimeSpent mapping:
-- user_id: mapped existing iTop User, not the API service account;
-- contact_id: that user's existing contact;
-- activity_id: configured existing Activity;
-- org_id: explicitly verified organization appropriate for the pilot;
-- start_date and end_date: both explicitly set to the source event time in the configured iTop timezone;
-- duration: computed by iTop as zero;
-- billable: 0;
-- title: UniFi event label and door, with entry/exit only when established;
-- description: human-readable source details and a deterministic machine marker;
-- other required fields: valid existing model values, verified against the installed extension.
+The contract should preserve:
 
-Example marker format: access-attendance-bridge:v1:<encoded-console-id>:<encoded-event-id>.
-Use unambiguous encoding and escaping; treat all source text as untrusted.
+- Source instance and stable source event identity.
+- UTC source timestamps, their reported precision, and collection time.
+- Source type/result codes and normalized category/outcome.
+- Explicitly known direction, with an unknown value otherwise.
+- Minimal necessary source references and an unresolved/unsupported status where
+  source data cannot be classified safely.
 
-Verify the API can retrieve the exact marker and return all matches. Zero matches, one match, multiple matches, and lookup failure must be distinct outcomes.
+Keep source normalization separate from consumer decisions. Do not embed
+destination field names, destination identities, record schemas, calendar
+representations, business activities, or attendance calculations. Define data
+minimization, compatibility, and versioning before making the contract public.
 
-Acceptance:
-- one test record belongs to the intended user;
-- zero duration is stored and totals remain unchanged;
-- its calendar visibility is verified without modifying iTop;
-- duplicate lookup works;
-- existing editing rights and reporting visibility are documented.
+Acceptance: synthetic contract examples preserve source identity and timestamps,
+distinguish visitor calls and unsuccessful attempts from reported access, and
+retain unknown values without a destination dependency.
 
-If zero-duration events are invisible under current settings, report that limitation before changing the representation. Do not silently create artificial worked time.
+## 3. Durable collection and health
 
-## 3. Durable collection and delivery
+Proposed pilot deployment: one process with SQLite storage on a local volume.
+Revisit storage for concurrent or hosted deployments. No persistence is
+implemented by the current spike.
 
-Proposed pilot deployment: one process with persistent SQLite storage on a local volume. Revisit storage for concurrent or hosted deployments. Avoid introducing a database server solely for this single-instance pilot.
+Use fixed bounded historical query windows. Persist each batch and its checkpoint
+in one transaction only after all pages validate. Interrupted or failed retrieval
+must replay without advancing the checkpoint. Use overlap and a configurable
+deeper reconciliation window to capture delayed events.
 
-Keep source collection, normalization, identity mapping, and destination delivery separate. Model:
-- source instance and stable event identity;
-- source time, receipt time, and minimal required event data;
-- mapping status and normalized direction;
-- destination state, attempt count, next attempt time, remote record ID, last error;
-- collection checkpoint.
+Deduplicate by source instance and stable event ID. Preserve unsupported records
+for resolution and keep diagnostics for malformed records without silently
+losing source history. Prevent concurrent collectors from advancing the same
+checkpoint. Keep collection independent of future connector availability.
 
-Use fixed bounded query windows. Persist events and checkpoint in one transaction after successful page retrieval; interrupted retrieval must be replayable. Use an overlap to capture late records and a configurable deeper reconciliation window. Unknown or malformed events require durable diagnostics, not silent loss.
+Expose the last successful collection, checkpoint age, buffered event count, and
+unresolved source failures. Alert on collection failures, stale checkpoints,
+growing buffers, and history gaps rather than silently resetting progress.
 
-Prevent concurrent runs against the same state store. A unique local event key prevents duplicate queue entries. Keep delivery state per connector so adding another destination does not require recollecting events.
+Define retention, deletion, access controls, and recovery procedures before
+persisting real data or deploying to production.
 
-For an iTop write:
-1. Resolve identity and validate required fields.
-2. Check the deterministic marker.
-3. If exactly one record exists, verify its mapping and mark delivered.
-4. If absent, create the record.
-5. If the response is lost, mark delivery uncertain and reconcile before another create.
-6. Multiple matches or unavailable lookup require investigation or deferred reconciliation.
-
-This reduces duplicates but is not a claim of strict exactly-once delivery: unmodified iTop has no verified atomic uniqueness constraint for the marker. Unresolved in-flight writes must not trigger blind retries. Production acceptance depends on the tested API behavior.
+Acceptance: a failed batch leaves the checkpoint unchanged; a committed batch
+survives restart; overlapping queries retain new late events without duplicating
+existing records; source gaps remain visible.
 
 ## 4. Failure and recovery tests
 
-- More than one page; failure on a later page.
-- Duplicate source events and overlapping windows.
-- Process termination before and after checkpoint commit.
-- iTop outage while collection continues.
-- iTop accepts a create but the response times out.
-- Restart while a delivery is uncertain.
-- Unknown or ambiguous identity mappings.
+- Multiple pages, including a later-page failure and replay.
+- Duplicate events, conflicting duplicates, and overlapping windows.
+- Process termination before and after batch/checkpoint commit.
+- Unknown source identities and unsupported event categories.
+- Timestamp precision, midnight, timezone offsets, and daylight-saving changes.
 - Missing direction and anonymous events.
-- Events spanning midnight and daylight-saving transitions.
-- Delayed source events outside the normal overlap.
+- Delayed events outside the normal overlap.
 - Source history no longer covering the checkpoint.
-- Repeated failures, invalid credentials, and rate limits.
+- Repeated failures, invalid credentials, denied log permission, and rate limits.
+- Retention/deletion and collection-health reporting once persistence exists.
 
-Expose last successful collection, oldest undelivered event, queue size, and unresolved failures. Alert on a source gap rather than silently resetting the checkpoint.
+Keep automated results, live observations, and pending checks separate. Do not
+claim hardware compatibility, complete source history, or connector delivery
+guarantees from source documentation or a successful bounded query alone.
 
-## Out of scope
+## Deferred work
 
-Identity provisioning; access control changes; iTop schema changes; new activity types; attendance calculations; payroll export; automatic school absences; webhook-only ingestion.
+Destination connectors will consume the bridge event contract later. Each will
+define its own mapping, permissions, delivery behavior, reconciliation, and
+acceptance checks. No destination implementation is part of this plan.
 
-Additional systems become connector projects only after their interfaces and live test environments are available.
+Identity provisioning, access policy changes, door controls, attendance/work-time
+calculations, payroll, absence rules, and webhook-only collection remain outside
+the bridge's scope.

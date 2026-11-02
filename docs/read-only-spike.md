@@ -27,7 +27,7 @@ or fragment. No universal API port is assumed. Omit `--ca-file` when the normal
 trust store already trusts the console. A supplied CA augments the normal trust
 store; TLS verification is always enabled. Inherited HTTP/HTTPS proxy settings
 remain active. Redirects are rejected so a query cannot redirect its token or
-change its method. The command has no iTop connection or configuration-write path.
+change its method. The command has no destination connection or configuration-write path.
 
 Both times must include `Z` or a numeric offset, have whole-second precision, and
 define an increasing window at or after the Unix epoch. The reader issues only
@@ -214,5 +214,6 @@ ordering/boundary and late-arrival behavior; actual retention settings and histo
 gaps; reader/direction availability; independently labeled remote, anonymous exit
 button and scheduled unlock examples; a valid token denied log permission; and
 actual rate-limit behavior. No rate limit was deliberately triggered. Persistent
-restart recovery and all iTop writes, zero-duration/calendar and work-total checks belong
-to later milestones. No hardware compatibility or delivery guarantee is claimed.
+restart recovery and a connector-neutral event contract remain later bridge
+milestones. Destination connectors and their acceptance checks are separate future
+work. No hardware compatibility or delivery guarantee is claimed.
