@@ -1,6 +1,8 @@
 # Read-only Access log spike
 
-This is a bounded diagnostic command, not a daemon or a durable collector. It uses
+This guide describes the standalone bounded diagnostic command. Opt-in persistent
+polling is documented separately in [durable collection](durable-collection.md).
+The diagnostic uses
 Python 3.11+ and the standard library; there are no packages to install. Run it
 from the repository root. Tests additionally use OpenSSL to generate a temporary
 localhost certificate.
@@ -74,7 +76,10 @@ necessary for a production collector.
 The library returns an in-memory `Batch` only after every page succeeds. Minimal
 events contain `(console_id, event_id)`, `occurred_at` from `@timestamp` in UTC,
 optional UTC `published_at`, declared timestamp precision, source type/result
-codes, category/outcome, and unknown direction. Both source instants are preserved
+codes, category/outcome, unknown direction, optional actor ID, door/reader IDs,
+and authentication method. These opaque source references support the
+[neutral contract](event-contract.md); names and display messages are not retained.
+Both source instants are preserved
 without replacing a coarse timestamp with an inferred precise one. Duplicate IDs
 within the console are counted and collapsed; a duplicate with conflicting
 normalized fields is an error. Different IDs with identical
@@ -106,7 +111,9 @@ or `reader`. These presence counters count records, not distinct people or doors
 target type vocabulary and required field availability still need live checks.
 `direction_unknown` and category/outcome counters count unique events. Categories
 are `door_unlock_events`, `visitor_call_events`, and `unclassified_events`;
-`unsupported_events` combines visitor calls and unclassified events. Outcomes are
+`unsupported_events` now counts unclassified events only; known visitor calls
+remain a separate classified category. Earlier spike versions combined visitor
+calls and unclassified events in that metric. Outcomes are
 `access_reported_events`, `blocked_events`, `incomplete_events`, and
 `unknown_outcome_events`. These counters commit only after a full page validates
 and do not double-count duplicate IDs. No personal names, IDs, tokens, URLs,
@@ -127,7 +134,9 @@ passage, retained source history completeness, hardware compatibility, or delive
 ## Data handling
 
 There is no raw-capture mode, database, export, checkpoint, or persistent event
-store in this spike. Payloads and the minimal batch exist only in process memory
+store in the standalone diagnostic. The separate `poll` command is explicitly
+opt-in; see its [data and retention policy](durable-collection.md).
+Diagnostic payloads and the minimal batch exist only in process memory
 for the run and are released on exit. Restrict access to the process and token;
 avoid shell tracing and HTTP debug logging. Diagnostic stdout contains aggregates
 only. If you choose to retain summaries, store them outside Git, restrict access,
@@ -167,7 +176,7 @@ CLI still verify TLS and provide no insecure option. The console's identity was
 not verified during live tests. No configuration changes or automatic retries
 were performed. No token, personal identifiers, or raw events were persisted.
 
-Automated checks passed: **40 tests** on Python 3.14.4, including precise/coarse
+The initial source-reader follow-up passed **40 tests** on Python 3.14.4, including precise/coarse
 timestamp agreement, wrong-unit and cross-second rejection, category/outcome
 separation, unsupported-event visibility, conflicting duplicates, page-atomic
 counters, synthetic delayed events on overlap, redaction, CLI, pagination,
@@ -189,7 +198,7 @@ Live checks passed (limited to the queried console and windows):
 - Both original timestamp blockers were `access.remotecall.request`, identified
   by the operator as visitor calls. Their published timestamps were 58 ms and
   945 ms after whole-second `@timestamp`. Both now validate in the same precision
-  bucket, retain both instants, and count as unsupported visitor calls. A visitor
+  bucket, retain both instants, and count as distinct visitor calls. A visitor
   call's `SUCCESS` is not counted as access.
 - One exact-second boundary sample was returned at both query endpoints. A
   visitor call with subsecond `published` was returned at the lower endpoint but
@@ -214,9 +223,10 @@ Checks still pending: trusted TLS identity; independently verified log-view-only
 token scope; an operator-certified event inventory; broader source timestamp,
 ordering/boundary and late-arrival behavior; actual retention settings and history
 gaps; reader/direction availability; a valid token denied log permission; and
-actual rate-limit behavior. No rate limit was deliberately triggered. Persistent
-restart recovery and a connector-neutral event contract remain later bridge
-milestones. Destination connectors and their acceptance checks are separate future
+actual rate-limit behavior. No rate limit was deliberately triggered.
+The [event contract](event-contract.md) and [durable collector](durable-collection.md)
+now have separate synthetic validation; their persistent live acceptance remains
+pending. Destination connectors and their acceptance checks are separate future
 work. No hardware compatibility or delivery guarantee is claimed.
 
 Remote, exit-button, and scheduled unlock scenarios are optional source-coverage

@@ -86,6 +86,20 @@ The implemented schema is a testable hypothesis supported by the two TypeScript
 sources, not a universal version adapter. See [the spike guide](read-only-spike.md)
 for validation rules, deliberate limitations, and pending live checks. Runtime
 choice and dependency selection can be revisited after the source schema is
-verified on the actual console. Production persistence, checkpointing, retention,
-and a connector-neutral event contract remain later bridge milestones.
+verified on the actual console. Follow-up work now adds a
+[neutral event contract](event-contract.md) and opt-in
+[SQLite collection/checkpoints and retention commands](durable-collection.md),
+using the same source reader and no new runtime dependency. Persistent collection
+is tested with synthetic data only; production deployment remains pending.
 Destination connectors and their mappings are separate future work.
+
+## Storage runtime follow-up
+
+The collector uses Python's built-in `sqlite3`, not an additional Python package.
+The evaluated VM runs Python 3.14.4 and SQLite 3.46.1; its reported SQLite source
+revision is `2024-08-13 09:16:08 c9c2ab54ba1f5f46360f1b4f35d849cd3f080e6fc2b6c60e91b16c63f69aalt1`.
+This records the installed build, not an upstream-version pin or a deployment
+compatibility claim. Upstream SQLite's delivered library is
+[dedicated to the public domain](https://www.sqlite.org/copyright.html).
+No SQLite source was copied or vendored. Production runtime versions must be
+recorded separately from this test VM.

@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
 
 from attendance_bridge.access_logs import (
     AccessLogReader, CollectionError, ReadError, Window, collect, parse_time,
@@ -220,7 +221,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(batch.summary["door_unlock_events"], 4)
         self.assertEqual(batch.summary["visitor_call_events"], 1)
         self.assertEqual(batch.summary["unclassified_events"], 2)
-        self.assertEqual(batch.summary["unsupported_events"], 3)
+        self.assertEqual(batch.summary["unsupported_events"], 2)
         self.assertEqual(batch.summary["access_reported_events"], 1)
         self.assertEqual(batch.summary["blocked_events"], 1)
         self.assertEqual(batch.summary["incomplete_events"], 1)
@@ -253,7 +254,7 @@ class CollectionTests(unittest.TestCase):
         data["_source"]["event"].update(type="access.remotecall.request", result="SUCCESS")
         batch = self.run_reader(FakeReader(page([data, data])))
         self.assertEqual(batch.summary["visitor_call_events"], 1)
-        self.assertEqual(batch.summary["unsupported_events"], 1)
+        self.assertEqual(batch.summary["unsupported_events"], 0)
         self.assertEqual(batch.summary["duplicates"], 1)
         broken = hit("bad")
         broken["_source"]["event"]["published"] += 1000
@@ -422,8 +423,12 @@ class HttpsIntegrationTests(unittest.TestCase):
                     self.send_header("Location", "/forbidden-mutation")
                     self.end_headers()
                     return
-                number = 2 if "page_num=2&" in self.path else 1
-                data = page([hit("c")], 2, 3) if number == 2 else page([hit("a"), hit("b")], total=3)
+                query = parse_qs(urlsplit(self.path).query)
+                number = int(query["page_num"][0])
+                size = int(query["page_size"][0])
+                available = [h for h in (hit("a"),hit("b"),hit("c"))
+                             if body["since"]<=parse_time(h["@timestamp"]).timestamp()<=body["until"]]
+                data = page(available[(number-1)*size:number*size], number, len(available), size)
                 encoded = json.dumps(data).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -484,6 +489,31 @@ class HttpsIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 2)
         self.assertNotIn("DO_NOT_PRINT", result.stdout + result.stderr)
         self.assertNotIn("synthetic-token", result.stdout + result.stderr)
+
+    def test_durable_cli_https_and_restart_with_private_token_file(self):
+        from attendance_bridge.store import EventStore
+        with tempfile.TemporaryDirectory() as folder:
+            state = str(Path(folder)/"state.sqlite")
+            token = Path(folder)/"token"
+            token.write_text("synthetic-token")
+            token.chmod(0o600)
+            args = [os.sys.executable,"-m","attendance_bridge","poll",
+                    "--state-file",state,"--base-url",self.url,"--console-id","DO_NOT_PRINT_CONSOLE",
+                    "--token-file",str(token),"--ca-file",self.cert,"--page-size","2",
+                    "--window-seconds","10800"]
+            first = subprocess.run(args+["--start",START],capture_output=True,text=True,timeout=10)
+            self.assertEqual(first.returncode,0,first.stderr)
+            self.assertEqual(json.loads(first.stdout)["inserted_events"],3)
+            resumed = subprocess.run(args,capture_output=True,text=True,timeout=10)
+            self.assertEqual(resumed.returncode,0,resumed.stderr)
+            self.assertEqual(json.loads(resumed.stdout)["inserted_events"],0)
+            for result in (first,resumed):
+                self.assertNotIn("DO_NOT_PRINT",result.stdout+result.stderr)
+                self.assertNotIn("synthetic-token",result.stdout+result.stderr)
+            with EventStore(state,create=False) as store:
+                self.assertEqual(len(store.records("unifi_access","DO_NOT_PRINT_CONSOLE")),3)
+                self.assertEqual(store.source("unifi_access","DO_NOT_PRINT_CONSOLE")["checkpoint_utc"],
+                                 "2026-10-25T06:00:00.000Z")
 
 
 if __name__ == "__main__":

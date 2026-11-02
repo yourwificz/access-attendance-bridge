@@ -37,6 +37,9 @@ for implemented behavior and results.
 
 Define a versioned event contract based on the validated source data. The current
 in-memory `Event` is a diagnostic model, not a finalized public connector API.
+Contract v1 is now implemented separately as `BridgeEvent`; see
+[its versioning, fields and privacy rules](event-contract.md). Consumer transport
+APIs and destination connectors remain deferred.
 
 The contract should preserve:
 
@@ -63,8 +66,10 @@ retain unknown values without a destination dependency.
 ## 3. Durable collection and health
 
 Proposed pilot deployment: one process with SQLite storage on a local volume.
-Revisit storage for concurrent or hosted deployments. No persistence is
-implemented by the current spike.
+Revisit storage for concurrent or hosted deployments. Opt-in one-cycle polling
+and private SQLite state are now implemented; the standalone diagnostic remains
+memory-only. See [collection and retention](durable-collection.md). No background
+service or live persistent deployment has been configured.
 
 Use fixed bounded historical query windows. Persist each batch and its checkpoint
 in one transaction only after all pages validate. Interrupted or failed retrieval

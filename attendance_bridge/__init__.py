@@ -1,1 +1,1 @@
-"""Read-only UniFi Access diagnostic spike."""
+"""Source collection and neutral events; no destination or attendance policy."""
