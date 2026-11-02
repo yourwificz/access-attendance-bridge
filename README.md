@@ -5,7 +5,7 @@ Destination connectors will be separate future work.
 
 **Status:** read-only source reader, versioned neutral event contract, and opt-in
 SQLite collection with atomic checkpoints, overlap/reconciliation, health status,
-and explicit retention/deletion commands. Source reads were live-tested on
+and explicit backup/retention/deletion commands. Source reads were live-tested on
 UniFi OS 5.1.33 / Access 4.3.24 using an operator-authorized TLS exception.
 Persistence is tested with synthetic data only; no production service is deployed.
 No destination connector is implemented.
@@ -33,6 +33,7 @@ Verify trusted TLS, log-view-only token scope, actual source-history coverage,
 and real delayed-event behavior. Define production retention and deployment
 procedures before enabling live persistence. External scheduling and alert
 delivery are not configured.
+See [acceptance evidence and pending checks](docs/validation-status.md).
 
 An unlock is not proof of physical passage. Unknown direction stays unknown.
 The bridge does not calculate attendance or working time, synchronize identities,

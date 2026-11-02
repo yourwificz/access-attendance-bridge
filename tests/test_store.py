@@ -1,6 +1,7 @@
 """Temporary databases and synthetic records only; real process-crash tests."""
 
 from dataclasses import replace
+from contextlib import closing
 from datetime import timedelta
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from attendance_bridge.access_logs import parse_time
 from attendance_bridge.store import EventStore, StoreError
@@ -139,15 +141,56 @@ except StoreError as exc:
             self.assertIsNotNone(store.source(KIND, "other"))
 
     def test_foreign_database_with_same_user_version_is_not_repurposed(self):
-        with sqlite3.connect(self.path) as connection:
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
             connection.execute("CREATE TABLE sources(kind,instance,checkpoint_utc,last_error)")
             connection.execute("CREATE TABLE events(kind,instance,event_id,record_json,content_hash)")
             connection.execute("PRAGMA user_version=1")
         self.path.chmod(0o600)
         with self.assertRaisesRegex(StoreError,"^unknown_state_schema$"):
             EventStore(self.path)
-        with sqlite3.connect(self.path) as connection:
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
             self.assertEqual(len(connection.execute("PRAGMA table_info(sources)").fetchall()),4)
+
+    def test_same_columns_with_missing_storage_constraints_are_rejected(self):
+        with self.initialized() as store:
+            schemas = {row[0]: row[1] for row in store.connection.execute(
+                "SELECT name,sql FROM sqlite_master WHERE type='table'")}
+        cases = (
+            ("sources", "PRIMARY KEY(kind, instance)", "UNIQUE(kind, instance)"),
+            ("events", "PRIMARY KEY(kind, instance, event_id)", "UNIQUE(kind, instance, event_id)"),
+            ("events", "ON DELETE CASCADE", "ON DELETE NO ACTION"),
+            ("events", "event_id TEXT NOT NULL", "event_id TEXT"),
+            ("sources", "checkpoint_utc TEXT NOT NULL", "checkpoint_utc BLOB NOT NULL"),
+        )
+        for index, (table, before, after) in enumerate(cases):
+            path = Path(self.tmp.name)/(str(index)+".sqlite")
+            with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+                for name, sql in schemas.items():
+                    connection.execute(sql.replace(before, after) if name == table else sql)
+                connection.execute("PRAGMA user_version=1")
+            path.chmod(0o600)
+            with self.subTest(constraint=before):
+                with self.assertRaisesRegex(StoreError, "^unknown_state_schema$"):
+                    EventStore(path, create=False)
+                with closing(sqlite3.connect(path)) as connection:
+                    self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+                    self.assertIn(after, connection.execute(
+                        "SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone()[0])
+
+    def test_unknown_database_versions_are_rejected_without_rewriting_state(self):
+        for version in (-1, 2, 99):
+            path = Path(self.tmp.name)/("version"+str(version)+".sqlite")
+            with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+                connection.execute("PRAGMA user_version="+str(version))
+                connection.execute("CREATE TABLE sentinel(value TEXT)")
+                connection.execute("INSERT INTO sentinel VALUES ('synthetic')")
+            path.chmod(0o600)
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(StoreError, "^unsupported_state_version$"):
+                    EventStore(path, create=False)
+                with closing(sqlite3.connect(path)) as connection:
+                    self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], version)
+                    self.assertEqual(connection.execute("SELECT value FROM sentinel").fetchone()[0], "synthetic")
 
     def test_process_exit_before_and_after_commit(self):
         script = """import os,sys
@@ -176,3 +219,62 @@ with EventStore(sys.argv[1]) as store:
                 self.assertEqual(len(store.records(KIND, INSTANCE)), expected)
                 self.assertEqual(store.source(KIND, INSTANCE)["checkpoint_utc"],
                                  "2026-10-25T0" + ("0" if mode=="before" else "1") + ":00:00.000Z")
+
+    def test_backup_preserves_committed_wal_records_and_all_source_state(self):
+        snapshot = Path(self.tmp.name)/"backups"/"snapshot.sqlite"
+        with self.initialized() as store:
+            store.commit_batch(KIND, INSTANCE, START, END, [record()], NOW)
+            store.ensure_source(KIND, "other", START)
+            store.set_history_floor(KIND, INSTANCE, START)
+            store.record_failure(KIND, INSTANCE, "transport_error", NOW,
+                                 page=2, records=1, phase="reconciliation")
+            expected = dict(store.source(KIND, INSTANCE))
+            store.backup(snapshot)
+            self.assertEqual(snapshot.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(snapshot.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(list(snapshot.parent.iterdir()), [snapshot])
+            # Later source changes must not change the snapshot.
+            store.forget_source(KIND, INSTANCE)
+        with EventStore(snapshot, create=False) as restored:
+            self.assertEqual(dict(restored.source(KIND, INSTANCE)), expected)
+            self.assertIsNotNone(restored.source(KIND, "other"))
+            self.assertEqual(restored.records(KIND, INSTANCE), (record(),))
+            restored.commit_batch(KIND, INSTANCE, END, END+timedelta(hours=1),
+                                  [record(), record("new")], NOW)
+            self.assertEqual(len(restored.records(KIND, INSTANCE)), 2)
+            self.assertIsNone(restored.health(KIND, INSTANCE, NOW)["last_error"])
+
+    def test_backup_refuses_existing_files_symlinks_and_public_directory(self):
+        target = Path(self.tmp.name)/"existing.sqlite"
+        target.write_bytes(b"DO_NOT_OVERWRITE")
+        link = Path(self.tmp.name)/"link.sqlite"
+        link.symlink_to(Path(self.tmp.name)/"missing.sqlite")
+        public = Path(self.tmp.name)/"public"
+        public.mkdir(mode=0o755)
+        with self.initialized() as store:
+            for path in (target, link, self.path):
+                with self.subTest(path=path), self.assertRaisesRegex(StoreError, "^backup_already_exists$"):
+                    store.backup(path)
+            with self.assertRaisesRegex(StoreError, "^insecure_state_directory$"):
+                store.backup(public/"snapshot.sqlite")
+        self.assertEqual(target.read_bytes(), b"DO_NOT_OVERWRITE")
+        self.assertTrue(link.is_symlink())
+        self.assertFalse((public/"snapshot.sqlite").exists())
+
+    def test_backup_failure_does_not_publish_partial_snapshot(self):
+        snapshot = Path(self.tmp.name)/"snapshot.sqlite"
+        with self.initialized() as store:
+            with patch("attendance_bridge.store.os.fsync", side_effect=OSError("DO_NOT_PRINT")):
+                with self.assertRaisesRegex(StoreError, "^backup_failed$"):
+                    store.backup(snapshot)
+            self.assertFalse(snapshot.exists())
+            self.assertEqual(list(Path(self.tmp.name).glob(".bridge-backup-*")), [])
+            self.assertIsNotNone(store.source(KIND, INSTANCE))
+
+    def test_backup_refuses_active_transaction(self):
+        snapshot = Path(self.tmp.name)/"snapshot.sqlite"
+        with self.initialized() as store:
+            with store.transaction():
+                with self.assertRaisesRegex(StoreError, "^backup_during_transaction$"):
+                    store.backup(snapshot)
+            self.assertFalse(snapshot.exists())

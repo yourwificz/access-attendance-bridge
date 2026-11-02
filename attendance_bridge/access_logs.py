@@ -112,9 +112,23 @@ class AccessLogReader:
         })
         try:
             with self._opener.open(req, timeout=self._timeout) as response:
-                raw = response.read(8 * 1024 * 1024 + 1)
-                if len(raw) > 8 * 1024 * 1024:
+                limit = 8 * 1024 * 1024
+                declared = response.getheader("Content-Length")
+                expected = None
+                if declared is not None:
+                    declared = declared.strip()
+                    if not re.fullmatch(r"[0-9]{1,20}", declared):
+                        raise ReadError("transport_error")
+                    expected = int(declared)
+                    if expected > limit:
+                        raise ReadError("response_too_large")
+                raw = response.read(limit + 1)
+                if len(raw) > limit:
                     raise ReadError("response_too_large")
+                # HTTPResponse.read(amount) can return a short body at EOF
+                # without raising IncompleteRead, even with a declared length.
+                if expected is not None and len(raw) != expected:
+                    raise ReadError("transport_error")
                 return json.loads(raw)
         except error.HTTPError as exc:
             status = exc.code

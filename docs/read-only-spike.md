@@ -41,7 +41,11 @@ The default page size is 100. `--page-size` accepts 1–1000; the installation m
 support the chosen size and echo it correctly. `--max-pages` (1000 by default)
 and `--max-records` (100000) bound a collection. `--timeout` (30 seconds) sets the
 network socket timeout, not a deadline for the entire collection. Responses are
-limited to 8 MiB per page. There are no automatic retries, including after a rate
+limited to 8 MiB per page. A declared `Content-Length` above this limit is rejected
+before reading the body. Malformed lengths or a body shorter than its declared
+length fail as `transport_error`, even if the received bytes form valid JSON.
+Responses without a declared length remain supported within the same size limit.
+There are no automatic retries, including after a rate
 limit. Resolve the error or wait as appropriate, then replay the same window.
 
 ## Validation and results

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import tempfile
 
 from .errors import BridgeError
 from .events import BridgeEvent, format_utc, identifier, read_utc, utc
@@ -66,6 +67,8 @@ class EventStore:
             version = self.connection.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, 1):
                 raise StoreError("unsupported_state_version")
+            if version == 0 and not create:
+                raise StoreError("unknown_state_schema")
             if version == 0 and self.connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone():
                 raise StoreError("unknown_state_schema")
@@ -78,9 +81,24 @@ class EventStore:
                     ("events", {"kind", "instance", "event_id", "occurred_utc", "collected_utc",
                                 "last_seen_utc", "category", "record_json", "content_hash"}),
                 ):
-                    columns = {row[1] for row in self.connection.execute("PRAGMA table_info("+table+")")}
-                    if required != columns:
+                    columns = {row[1]: row for row in self.connection.execute("PRAGMA table_info("+table+")")}
+                    primary_key = tuple(row[1] for row in sorted(columns.values(), key=lambda row: row[5]) if row[5])
+                    expected_key = ("kind", "instance") if table == "sources" else ("kind", "instance", "event_id")
+                    if required != columns.keys() or primary_key != expected_key:
                         raise StoreError("unknown_state_schema")
+                    integer_columns = {"failed_page", "records_before_failure", "consecutive_failures", "history_gap"}
+                    nonnullable = ({"kind", "instance", "start_utc", "checkpoint_utc",
+                                    "consecutive_failures", "history_gap"} if table == "sources" else required)
+                    for name, column in columns.items():
+                        expected_type = "INTEGER" if name in integer_columns else "TEXT"
+                        if column[2].upper() != expected_type or bool(column[3]) != (name in nonnullable):
+                            raise StoreError("unknown_state_schema")
+                source_keys = self.connection.execute("PRAGMA foreign_key_list(sources)").fetchall()
+                event_keys = self.connection.execute("PRAGMA foreign_key_list(events)").fetchall()
+                expected_foreign_key = [(0, 0, "sources", "kind", "kind", "NO ACTION", "CASCADE", "NONE"),
+                                        (0, 1, "sources", "instance", "instance", "NO ACTION", "CASCADE", "NONE")]
+                if source_keys or [tuple(row) for row in event_keys] != expected_foreign_key:
+                    raise StoreError("unknown_state_schema")
             self.connection.execute("PRAGMA journal_mode = WAL")
             self.connection.execute("PRAGMA synchronous = FULL")
             self.connection.execute("PRAGMA secure_delete = ON")
@@ -214,14 +232,15 @@ class EventStore:
         # Codes originate from fixed program branches, not remote exception bodies.
         if not isinstance(code, str) or not code.isascii() or not code.replace("_", "").isalnum():
             code = "collection_failed"
-        if phase not in ("history", "collection", "reconciliation", "normalization", "persistence"):
+        if phase not in ("setup", "history", "collection", "reconciliation", "normalization", "persistence"):
             phase = "collection"
         with self.transaction():
-            self.connection.execute("""UPDATE sources SET last_attempt_utc=?,last_error=?,
+            self.connection.execute("""UPDATE sources SET
+                last_attempt_utc=MAX(COALESCE(last_attempt_utc,?),?),last_error=?,
                 failed_page=?,records_before_failure=?,failure_phase=?,consecutive_failures=consecutive_failures+1,
                 history_gap=CASE WHEN ?='source_history_gap' THEN 1 ELSE history_gap END,
                 history_floor_utc=COALESCE(?,history_floor_utc) WHERE kind=? AND instance=?""",
-                (format_utc(now), code, page, records, phase, code,
+                (format_utc(now), format_utc(now), code, page, records, phase, code,
                  format_utc(history_floor) if history_floor is not None else None, kind, instance))
 
     def records(self, kind, instance, *, limit=1000):
@@ -249,7 +268,8 @@ class EventStore:
             alerts.append("never_collected")
         if state["last_error"]:
             alerts.append("collection_failure")
-        if state["last_success_utc"] and now < read_utc(state["last_success_utc"]):
+        if any(state[field] and now < read_utc(state[field])
+               for field in ("last_success_utc", "last_attempt_utc")):
             alerts.append("clock_regression")
         if lag > stale_seconds:
             alerts.append("stale_checkpoint")
@@ -271,6 +291,46 @@ class EventStore:
             "history_coverage": "operator_asserted" if state["history_floor_utc"] else "unknown",
             "history_floor_utc": state["history_floor_utc"], "alerts": alerts,
         }
+
+    def backup(self, path):
+        """Publish a checked, standalone snapshot without replacing any file.
+
+        The caller holds this store's process lock for the entire operation.
+        Only a complete snapshot is linked to the requested destination.
+        """
+        if self.connection.in_transaction:
+            raise StoreError("backup_during_transaction")
+        path = Path(path).absolute()
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            parent = path.parent.stat()
+            if parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+                raise StoreError("insecure_state_directory")
+            if os.path.lexists(path):
+                raise StoreError("backup_already_exists")
+            with tempfile.TemporaryDirectory(prefix=".bridge-backup-", dir=path.parent) as temporary:
+                snapshot = Path(temporary)/"snapshot.sqlite"
+                descriptor = os.open(snapshot, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+                os.close(descriptor)
+                target = sqlite3.connect(snapshot, isolation_level=None)
+                try:
+                    self.connection.backup(target)
+                    # The published snapshot must not depend on WAL sidecars.
+                    mode = target.execute("PRAGMA journal_mode = DELETE").fetchone()[0]
+                    checks = target.execute("PRAGMA quick_check").fetchall()
+                    if (mode != "delete" or checks != [("ok",)]
+                            or target.execute("PRAGMA foreign_key_check").fetchone()):
+                        raise StoreError("backup_validation_failed")
+                finally:
+                    target.close()
+                with snapshot.open("rb") as stream:
+                    os.fsync(stream.fileno())
+                # A hard link publishes atomically and fails if a target appeared.
+                os.link(snapshot, path)
+        except FileExistsError:
+            raise StoreError("backup_already_exists") from None
+        except (OSError, sqlite3.Error):
+            raise StoreError("backup_failed") from None
 
     def prune(self, before, now):
         """Explicit retention by first collection time, without rewinding checkpoints."""

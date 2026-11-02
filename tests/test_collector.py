@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from attendance_bridge.access_logs import ReadError, parse_time
 from attendance_bridge.collector import PollOptions, poll_once
@@ -82,6 +83,20 @@ class CollectorTests(unittest.TestCase):
             result = self.poll(store, reader)
             self.assertEqual(result["inserted_events"], 2)
             self.assertEqual(result["health"]["consecutive_failures"], 0)
+
+    def test_failure_recording_error_preserves_source_exception_and_page_context(self):
+        reader = History(source_hit("a", 15), source_hit("b", 45))
+        reader.fail = lambda w, n: n == 2
+        with EventStore(self.path) as store:
+            with patch.object(store, "record_failure", side_effect=OSError("DO_NOT_PRINT")):
+                with self.assertRaises(ReadError) as caught:
+                    self.poll(store, reader, start=START)
+            self.assertEqual(caught.exception.code, "transport_error")
+            self.assertEqual(caught.exception.failure_recording_error, "local_state_error")
+            self.assertEqual(caught.exception.failure_context,
+                             {"failure_phase": "collection", "failed_page": 2, "records_before_failure": 1})
+            self.assertEqual(store.records("unifi_access", INSTANCE), ())
+            self.assertEqual(read_utc(store.source("unifi_access", INSTANCE)["checkpoint_utc"]), START)
 
     def test_deeper_reconciliation_finds_late_record_outside_overlap(self):
         reader = History(source_hit("a",15), source_hit("b",75))
@@ -230,3 +245,36 @@ class CollectorTests(unittest.TestCase):
                 health = store.health("unifi_access",INSTANCE,NOW)
                 self.assertEqual(health["last_error"],code)
                 self.assertEqual(health["checkpoint_utc"],"2026-10-25T00:00:00.000Z")
+
+    def test_future_initial_start_does_not_register_source(self):
+        reader = History()
+        with EventStore(self.path) as store:
+            with self.assertRaisesRegex(BridgeError, "^invalid_collection_start$"):
+                self.poll(store, reader, start=NOW+timedelta(seconds=1))
+            self.assertIsNone(store.source("unifi_access", INSTANCE))
+            self.assertEqual(reader.calls, [])
+
+    def test_clock_rollback_after_failure_blocks_repeated_attempts_until_recovered(self):
+        reader = History(source_hit("a", 15))
+        reader.fail = lambda w, n: True
+        with EventStore(self.path) as store:
+            with self.assertRaises(ReadError):
+                self.poll(store, reader, start=START)
+        with EventStore(self.path, create=False) as store:
+            reader.fail = None
+            reader.calls.clear()
+            for seconds in (10, 5, 1):
+                earlier = NOW-timedelta(seconds=seconds)
+                with self.subTest(seconds=seconds):
+                    with self.assertRaisesRegex(BridgeError, "^clock_regression$"):
+                        self.poll(store, reader, now=earlier)
+                    health = store.health("unifi_access", INSTANCE, earlier)
+                    self.assertIn("clock_regression", health["alerts"])
+                    self.assertEqual(read_utc(health["last_attempt_utc"]), NOW)
+                    self.assertEqual(read_utc(health["checkpoint_utc"]), START)
+                    self.assertEqual(health["buffered_events"], 0)
+            self.assertEqual(reader.calls, [])
+            recovered = self.poll(store, reader)
+            self.assertEqual(recovered["inserted_events"], 1)
+            self.assertEqual(recovered["health"]["consecutive_failures"], 0)
+            self.assertNotIn("clock_regression", recovered["health"]["alerts"])

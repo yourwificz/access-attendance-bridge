@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import timedelta
+import sqlite3
 
 from .access_logs import CollectionError, Window, collect
 from .errors import BridgeError
@@ -32,6 +33,15 @@ class PollOptions:
             raise BridgeError("invalid_poll_options")
 
 
+def _with_health(result, store, instance, now):
+    """A health read must not turn a committed batch into a failed batch."""
+    try:
+        result["health"] = store.health("unifi_access", instance, now)
+    except (BridgeError, OSError, sqlite3.Error) as exc:
+        result["health_error"] = exc.code if isinstance(exc, BridgeError) else "local_state_error"
+    return result
+
+
 def poll_once(store, reader, instance, now, *, start=None, history_floor=None, options=None):
     """One bounded step. Fetch all regular/reconciliation pages before one commit."""
     options = PollOptions() if options is None else options
@@ -39,6 +49,8 @@ def poll_once(store, reader, instance, now, *, start=None, history_floor=None, o
         raise BridgeError("invalid_poll_options")
     now = utc(now)
     kind = "unifi_access"
+    if start is not None and utc(start) > now:
+        raise BridgeError("invalid_collection_start")
     state = store.ensure_source(kind, instance, start)
     checkpoint = read_utc(state["checkpoint_utc"])
     beginning = read_utc(state["start_utc"])
@@ -51,14 +63,15 @@ def poll_once(store, reader, instance, now, *, start=None, history_floor=None, o
         history_floor = read_utc(state["history_floor_utc"])
     phase = "history"
     try:
-        if state["last_success_utc"] and now < read_utc(state["last_success_utc"]):
+        if any(state[field] and now < read_utc(state[field])
+               for field in ("last_success_utc", "last_attempt_utc")):
             raise BridgeError("clock_regression")
         if history_floor is not None and checkpoint < history_floor:
             raise BridgeError("source_history_gap")
         cutoff = (now - timedelta(seconds=options.settle_seconds)).replace(microsecond=0)
         if checkpoint >= cutoff:
-            return {"complete": True, "idle": True, "inserted_events": 0,
-                    "health": store.health(kind, instance, now)}
+            return _with_health({"complete": True, "idle": True, "inserted_events": 0},
+                                store, instance, now)
         step = min(options.window_seconds, int((cutoff-checkpoint).total_seconds()))
         end = checkpoint + timedelta(seconds=step)
         floor = history_floor if history_floor is not None else beginning
@@ -83,10 +96,18 @@ def poll_once(store, reader, instance, now, *, start=None, history_floor=None, o
         phase = "persistence"
         inserted = store.commit_batch(kind, instance, checkpoint, end, records, now,
                                      reconciled=reconcile_due, history_floor=history_floor)
-        return {"complete": True, "idle": False, "inserted_events": inserted,
-                "queries": summaries, "health": store.health(kind, instance, now)}
+        return _with_health({"complete": True, "idle": False, "inserted_events": inserted,
+                             "queries": summaries}, store, instance, now)
     except BridgeError as exc:
         summary = exc.summary if isinstance(exc, CollectionError) else {}
-        store.record_failure(kind, instance, exc.code, now, page=summary.get("failed_page"),
-                             records=summary.get("records_validated"), history_floor=history_floor, phase=phase)
+        try:
+            store.record_failure(kind, instance, exc.code, now, page=summary.get("failed_page"),
+                                 records=summary.get("records_validated"), history_floor=history_floor, phase=phase)
+        except (BridgeError, OSError, sqlite3.Error) as recording_error:
+            # Preserve the original failure and fixed diagnostics even if state
+            # cannot be updated (for example a full or read-only filesystem).
+            exc.failure_recording_error = (recording_error.code if isinstance(recording_error, BridgeError)
+                                           else "local_state_error")
+            exc.failure_context = {"failure_phase": phase, "failed_page": summary.get("failed_page"),
+                                   "records_before_failure": summary.get("records_validated")}
         raise

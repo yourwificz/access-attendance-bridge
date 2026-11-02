@@ -85,8 +85,10 @@ Expose the last successful collection, checkpoint age, buffered event count, and
 unresolved source failures. Alert on collection failures, stale checkpoints,
 growing buffers, and history gaps rather than silently resetting progress.
 
-Define retention, deletion, access controls, and recovery procedures before
-persisting real data or deploying to production.
+Explicit consistent backups and a restore procedure are now implemented and
+tested with synthetic state; see [backup and recovery](durable-collection.md#backup-and-recovery).
+Choose deployment-specific retention, deletion, access controls, and recovery
+procedures before persisting real data or deploying to production.
 
 Acceptance: a failed batch leaves the checkpoint unchanged; a committed batch
 survives restart; overlapping queries retain new late events without duplicating

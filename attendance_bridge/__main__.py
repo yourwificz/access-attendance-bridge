@@ -10,7 +10,7 @@ from .access_logs import AccessLogReader, CollectionError, ReadError, Window, co
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] in ("poll", "status", "prune", "forget-source"):
+    if argv and argv[0] in ("poll", "status", "prune", "forget-source", "backup"):
         from .collector_cli import main as collector_main
         return collector_main(argv)
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
