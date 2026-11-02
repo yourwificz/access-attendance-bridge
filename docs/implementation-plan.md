@@ -20,8 +20,9 @@ Verify:
 - Whether direction is explicitly present; never infer it by alternating events.
 - Pagination, ordering, interval boundaries, overlapping queries, and available
   history.
-- Successful access, denied attempts, remote unlocks, anonymous exit buttons, and
-  scheduled unlocks against labeled examples.
+- Observed source categories and outcomes against available labeled examples.
+  Cover reported access, blocked/incomplete attempts, visitor calls, and unknown
+  types without requiring examples of every unlock method.
 
 Emit redacted aggregate diagnostics. Use synthetic fixtures; never commit real
 identifiers or raw source events. Any explicitly authorized raw capture must
@@ -50,6 +51,10 @@ Keep source normalization separate from consumer decisions. Do not embed
 destination field names, destination identities, record schemas, calendar
 representations, business activities, or attendance calculations. Define data
 minimization, compatibility, and versioning before making the contract public.
+Attendance eligibility is a consumer policy, not a bridge classification. Remote,
+exit-button, and scheduled events are optional source-coverage cases, not required
+bridge acceptance scenarios. Retain their source meaning when encountered; do not
+turn an unlock method into evidence of attendance.
 
 Acceptance: synthetic contract examples preserve source identity and timestamps,
 distinguish visitor calls and unsuccessful attempts from reported access, and

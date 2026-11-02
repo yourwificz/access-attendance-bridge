@@ -10,6 +10,8 @@ Destination connectors are separate future work.
   business models, or writes as part of the current bridge work.
 - Do not synchronize identities, create users, change access policies, or unlock doors.
 - Do not calculate work sessions, attendance totals, payroll, or absences.
+- Do not encode attendance eligibility in the bridge. Future consumers define
+  their own event-selection policies.
 - Use historical polling as the primary collection mechanism. Webhooks are out of scope for the initial version.
 - Use English for code, documentation, and commit messages.
 - The first agent-created commit must use exactly: Initial commit.

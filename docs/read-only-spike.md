@@ -95,7 +95,9 @@ Only a `door_unlock` with result `ACCESS` contributes to `access_reported_events
 even that is not proof of physical passage. Visitor calls and unknown types remain
 in the batch for resolution; nothing is silently dropped. Missing or null codes remain
 unknown; supplied non-string, empty, control-containing, or oversized codes fail
-validation. No destination mapping or delivery is implemented.
+validation. No destination mapping or delivery is implemented. Categories and
+outcomes describe source records, not attendance eligibility. Consumer-specific
+selection rules belong to future connectors or applications.
 
 The CLI prints one aggregate JSON object and exits 0 on success. It never prints
 the batch. Counts include validated records, unique events, duplicates, pages,
@@ -211,9 +213,12 @@ Live checks passed (limited to the queried console and windows):
 Checks still pending: trusted TLS identity; independently verified log-view-only
 token scope; an operator-certified event inventory; broader source timestamp,
 ordering/boundary and late-arrival behavior; actual retention settings and history
-gaps; reader/direction availability; independently labeled remote, anonymous exit
-button and scheduled unlock examples; a valid token denied log permission; and
+gaps; reader/direction availability; a valid token denied log permission; and
 actual rate-limit behavior. No rate limit was deliberately triggered. Persistent
 restart recovery and a connector-neutral event contract remain later bridge
 milestones. Destination connectors and their acceptance checks are separate future
 work. No hardware compatibility or delivery guarantee is claimed.
+
+Remote, exit-button, and scheduled unlock scenarios are optional source-coverage
+checks and do not block bridge acceptance. They must not be interpreted as
+attendance evidence; the bridge does not implement attendance-selection policy.
