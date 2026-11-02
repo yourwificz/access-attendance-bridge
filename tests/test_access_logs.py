@@ -1,6 +1,6 @@
 """Synthetic fixtures only. No production controller or destination is contacted."""
 
-from datetime import timezone
+from datetime import timedelta, timezone
 from io import BytesIO, StringIO
 import json
 import os
@@ -152,6 +152,124 @@ class CollectionTests(unittest.TestCase):
             data = hit()
             data["_source"]["event"]["published"] = published
             self.failure([page([data])], "invalid_published_milliseconds")
+
+    def test_published_preserves_milliseconds_with_coarse_timestamp(self):
+        for extra in (0, 58, 945, 999):
+            with self.subTest(extra=extra):
+                data = hit()
+                data["_source"]["event"]["published"] += extra
+                event = self.run_reader(FakeReader(page([data]))).events[0]
+                self.assertEqual(event.occurred_at, parse_time(data["@timestamp"]))
+                self.assertEqual(event.published_at, event.occurred_at + timedelta(milliseconds=extra))
+                self.assertEqual(event.timestamp_precision_ms, 1000)
+                self.assertEqual(event.published_at.tzinfo, timezone.utc)
+
+    def test_published_agreement_uses_declared_fractional_precision(self):
+        for timestamp, precision, accepted_extra, rejected_extra in (
+            ("2026-10-25T01:30:00.1Z", 100, 99, 100),
+            ("2026-10-25T01:30:00.12Z", 10, 9, 10),
+            ("2026-10-25T01:30:00.123Z", 1, 0, 1),
+            ("2026-10-25T02:30:00+02:00", 1000, 999, 1000),
+        ):
+            with self.subTest(timestamp=timestamp):
+                data = hit(timestamp=timestamp)
+                data["_source"]["event"]["published"] += accepted_extra
+                event = self.run_reader(FakeReader(page([data]))).events[0]
+                self.assertEqual(event.timestamp_precision_ms, precision)
+                data["_source"]["event"]["published"] += rejected_extra - accepted_extra
+                self.failure([page([data])], "invalid_published_milliseconds")
+
+    def test_published_rejects_other_second_and_invalid_values(self):
+        for value in (-1, None, True, 1792891800, "1792891800000", 1792891800000.0,
+                      10 ** 100, 1792891799999, 1792891801000):
+            with self.subTest(value=value):
+                data = hit()
+                data["_source"]["event"]["published"] = value
+                self.failure([page([data])], "invalid_published_milliseconds")
+
+    def test_window_uses_canonical_timestamp_and_keeps_boundary_precision(self):
+        data = hit(timestamp=END)
+        data["_source"]["event"]["published"] += 945
+        event = self.run_reader(FakeReader(page([data]))).events[0]
+        self.assertEqual(event.occurred_at, WINDOW.end)
+        self.assertEqual(event.published_at, WINDOW.end + timedelta(milliseconds=945))
+        missing = hit()
+        del missing["_source"]["event"]["published"]
+        self.assertIsNone(self.run_reader(FakeReader(page([missing]))).events[0].published_at)
+
+    def test_categories_and_results_are_exact_and_unsupported_stays_visible(self):
+        values = [
+            ("access.door.unlock", "ACCESS", "door_unlock", "access"),
+            ("access.door.unlock", "BLOCKED", "door_unlock", "blocked"),
+            ("access.door.unlock", "INCOMPLETE", "door_unlock", "incomplete"),
+            ("access.door.unlock", "SUCCESS", "door_unlock", "unknown"),
+            ("access.remotecall.request", "SUCCESS", "visitor_call", "unknown"),
+            ("access.door.unlock.new_type", "ACCESS", "unsupported", "unknown"),
+            (None, "ACCESS", "unsupported", "unknown"),
+        ]
+        hits = []
+        for number, (event_type, result, _, _) in enumerate(values):
+            data = hit(str(number))
+            data["_source"]["event"].update(type=event_type, result=result)
+            hits.append(data)
+        batch = collect(FakeReader(page(hits, size=10)), "synthetic-console", WINDOW, page_size=10)
+        for event, (event_type, result, category, outcome) in zip(batch.events, values):
+            self.assertEqual((event.event_type, event.result, event.category, event.outcome),
+                             (event_type, result, category, outcome))
+            self.assertEqual(event.direction, "unknown")
+        self.assertEqual(batch.summary["door_unlock_events"], 4)
+        self.assertEqual(batch.summary["visitor_call_events"], 1)
+        self.assertEqual(batch.summary["unclassified_events"], 2)
+        self.assertEqual(batch.summary["unsupported_events"], 3)
+        self.assertEqual(batch.summary["access_reported_events"], 1)
+        self.assertEqual(batch.summary["blocked_events"], 1)
+        self.assertEqual(batch.summary["incomplete_events"], 1)
+        self.assertEqual(batch.summary["unknown_outcome_events"], 4)
+
+    def test_untrusted_event_codes_are_not_diagnostic_keys(self):
+        data = hit()
+        data["_source"]["event"].update(type="DO_NOT_PRINT_TYPE", result="DO_NOT_PRINT_RESULT")
+        batch = self.run_reader(FakeReader(page([data])))
+        self.assertEqual(batch.summary["unclassified_events"], 1)
+        self.assertNotIn("DO_NOT_PRINT", json.dumps(batch.summary))
+        for key in ("type", "result"):
+            for value in ([], 1, "", "x" * 257, "x\ny"):
+                with self.subTest(key=key, value=repr(value)[:20]):
+                    bad = hit()
+                    bad["_source"]["event"][key] = value
+                    self.failure([page([bad])], "invalid_event_" + key)
+
+    def test_duplicate_conflicting_precise_time_or_category_fails(self):
+        first = hit("same")
+        for key, value in (("published", first["_source"]["event"]["published"] + 58),
+                           ("type", "access.remotecall.request"), ("result", "BLOCKED")):
+            with self.subTest(key=key):
+                changed = hit("same")
+                changed["_source"]["event"][key] = value
+                self.failure([page([first, changed])], "conflicting_duplicate")
+
+    def test_category_counters_deduplicate_and_failed_page_is_atomic(self):
+        data = hit("same")
+        data["_source"]["event"].update(type="access.remotecall.request", result="SUCCESS")
+        batch = self.run_reader(FakeReader(page([data, data])))
+        self.assertEqual(batch.summary["visitor_call_events"], 1)
+        self.assertEqual(batch.summary["unsupported_events"], 1)
+        self.assertEqual(batch.summary["duplicates"], 1)
+        broken = hit("bad")
+        broken["_source"]["event"]["published"] += 1000
+        summary = self.failure([page([data, data], total=4),
+                                page([hit("good"), broken], 2, 4)], "invalid_published_milliseconds")
+        self.assertEqual(summary["pages_completed"], 1)
+        self.assertEqual(summary["records_validated"], 2)
+        self.assertEqual(summary["visitor_call_events"], 1)
+        self.assertEqual(summary["unclassified_events"], 0)
+
+    def test_overlap_replay_includes_delayed_source_event(self):
+        initial = self.run_reader(FakeReader(page([hit("a"), hit("b")])))
+        later = self.run_reader(FakeReader(page([hit("a"), hit("b")], total=3),
+                                          page([hit("late", "2026-10-25T00:30:00Z")], 2, 3)))
+        self.assertTrue(set(initial.events).issubset(set(later.events)))
+        self.assertEqual(len(later.events), 3)
 
     def test_offset_dst_boundaries_and_utc_preserved(self):
         batch = self.run_reader(FakeReader(page([hit("a", "2026-10-25T02:30:00+02:00"),

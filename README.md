@@ -2,8 +2,12 @@
 
 Collect UniFi Access events and deliver them to time-tracking, attendance, and school systems through modular connectors.
 
-**Status:** read-only historical-log diagnostic spike with synthetic tests. No live
-controller validation, durable collector, or destination connector yet.
+**Status:** read-only historical-log diagnostic spike with synthetic tests. Live
+pagination, replay, and event classification passed for bounded windows on
+UniFi OS 5.1.33 / Access 4.3.24. Timestamp precision is preserved; visitor calls,
+blocked attempts, and incomplete attempts remain separate from reported access.
+Live tests used an operator-authorized TLS exception; full acceptance remains
+pending. No durable collector or destination connector yet.
 
 ## Read-only diagnostic
 
