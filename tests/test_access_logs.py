@@ -1,0 +1,372 @@
+"""Synthetic fixtures only. No production controller or destination is contacted."""
+
+from datetime import timezone
+from io import BytesIO, StringIO
+import json
+import os
+import ssl
+import subprocess
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
+
+from attendance_bridge.access_logs import (
+    AccessLogReader, CollectionError, ReadError, Window, collect, parse_time,
+)
+from attendance_bridge.__main__ import main
+
+
+START = "2026-10-25T00:00:00Z"
+END = "2026-10-25T03:00:00Z"
+WINDOW = Window(parse_time(START), parse_time(END))
+
+
+def hit(identifier="synthetic-event-1", timestamp="2026-10-25T01:30:00Z"):
+    return {"_id": identifier, "@timestamp": timestamp, "_source": {
+        "actor": {"id": "synthetic-actor", "display_name": "DO_NOT_PRINT_PERSON"},
+        "event": {"published": round(parse_time(timestamp).timestamp() * 1000), "result": "SUCCESS"},
+        "authentication": {"credential_provider": "NFC"},
+        "target": [{"type": "door", "id": "DO_NOT_PRINT_DOOR"}],
+    }}
+
+
+def page(hits, number=1, total=None, size=2):
+    return {"code": "SUCCESS", "data": {"hits": hits}, "pagination": {
+        "page_num": number, "page_size": size, "total": len(hits) if total is None else total,
+    }}
+
+
+class FakeReader:
+    def __init__(self, *pages):
+        self.pages = iter(pages)
+        self.calls = []
+
+    def fetch_page(self, window, number, size):
+        self.calls.append((window, number, size))
+        result = next(self.pages)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class CollectionTests(unittest.TestCase):
+    def run_reader(self, reader, **kwargs):
+        return collect(reader, "DO_NOT_PRINT_CONSOLE", WINDOW, page_size=2, **kwargs)
+
+    def failure(self, pages, code, **kwargs):
+        with self.assertRaises(CollectionError) as caught:
+            self.run_reader(FakeReader(*pages), **kwargs)
+        self.assertEqual(caught.exception.code, code)
+        self.assertFalse(caught.exception.summary["complete"])
+        return caught.exception.summary
+
+    def test_multiple_pages_and_short_last_page(self):
+        reader = FakeReader(page([hit("a"), hit("b")], total=3), page([hit("c")], 2, 3))
+        batch = self.run_reader(reader)
+        self.assertEqual([call[1] for call in reader.calls], [1, 2])
+        self.assertTrue(all(call[0] == WINDOW for call in reader.calls))
+        self.assertEqual(len(batch.events), 3)
+        self.assertTrue(batch.summary["complete"])
+        self.assertEqual(batch.summary["pages_completed"], 2)
+        self.assertEqual(batch.summary["door_id_present"], 3)
+        self.assertEqual(batch.summary["direction_unknown"], 3)
+
+    def test_exact_full_page_needs_no_extra_request(self):
+        self.assertEqual(len(self.run_reader(FakeReader(page([hit("a"), hit("b")]))).events), 2)
+
+    def test_empty_window(self):
+        batch = self.run_reader(FakeReader(page([])))
+        self.assertEqual(batch.events, ())
+        self.assertTrue(batch.summary["complete"])
+
+    def test_partial_transport_failure_and_replay(self):
+        first = page([hit("a"), hit("b")], total=3)
+        summary = self.failure([first, ReadError("transport_error")], "transport_error")
+        self.assertEqual(summary["pages_completed"], 1)
+        self.assertEqual(summary["records_validated"], 2)
+        self.assertEqual(summary["failed_page"], 2)
+        replay = self.run_reader(FakeReader(first, page([hit("c")], 2, 3)))
+        self.assertEqual(len(replay.events), 3)
+
+    def test_later_api_refusal_does_not_return_batch(self):
+        self.failure([page([hit("a"), hit("b")], total=3),
+                      {"code": "DENIED", "msg": "DO_NOT_PRINT_SECRET"}], "api_refusal")
+
+    def test_missing_pagination_is_failure(self):
+        data = page([])
+        del data["pagination"]
+        self.failure([data], "invalid_page_schema")
+
+    def test_bad_pagination_values(self):
+        for key, value in (("page_num", 2), ("page_num", True), ("page_size", 1),
+                           ("total", -1), ("total", "2"), ("total", True)):
+            with self.subTest(key=key, value=value):
+                data = page([hit("a"), hit("b")])
+                data["pagination"][key] = value
+                self.failure([data], "invalid_pagination")
+
+    def test_total_changes_and_early_empty_page_fail(self):
+        first = page([hit("a"), hit("b")], total=3)
+        self.failure([first, page([], 2, 4)], "total_changed")
+        self.failure([first, page([], 2, 3)], "incomplete_page")
+
+    def test_oversized_and_short_page_fail(self):
+        self.failure([page([hit("a"), hit("b"), hit("c")])], "incomplete_page")
+        self.failure([page([hit("a")], total=3)], "incomplete_page")
+
+    def test_repeated_page_fails(self):
+        self.failure([page([hit("a"), hit("b")], total=4),
+                      page([hit("a"), hit("b")], 2, 4)], "repeated_page")
+
+    def test_limits_prevent_further_fetches(self):
+        self.failure([page([hit("a"), hit("b")], total=3)], "collection_limit", max_pages=1)
+        self.failure([page([hit("a"), hit("b")], total=3)], "collection_limit", max_records=2)
+
+    def test_duplicates_use_console_and_event_id(self):
+        batch = self.run_reader(FakeReader(page([hit("a"), hit("b")], total=3), page([hit("b")], 2, 3)))
+        self.assertEqual(batch.summary["duplicates"], 1)
+        self.assertEqual(len(batch.events), 2)
+        other = collect(FakeReader(page([hit("a")])), "another-console", WINDOW, page_size=2)
+        self.assertNotEqual(batch.events[0], other.events[0])
+
+    def test_conflicting_duplicate_fails(self):
+        self.failure([page([hit("a"), hit("a", "2026-10-25T02:00:00Z")])], "conflicting_duplicate")
+
+    def test_invalid_identifiers_fail(self):
+        for identifier in (None, "", "  ", 1, "a\nb", "a" * 1025):
+            with self.subTest(identifier=repr(identifier)[:20]):
+                self.failure([page([hit(identifier)])], "invalid_event_id")
+
+    def test_bad_timestamps_and_millisecond_units(self):
+        for timestamp in (None, 1792891800, "2026-10-25T01:30:00", "2026-02-30T00:00:00Z",
+                          "2026-10-25T01:30:00+00:60", "0001-01-01T00:00:00+23:59"):
+            data = hit()
+            data["@timestamp"] = timestamp
+            self.failure([page([data])], "invalid_timestamp")
+        for published in (1792891800, "1792891800000", True, -1):
+            data = hit()
+            data["_source"]["event"]["published"] = published
+            self.failure([page([data])], "invalid_published_milliseconds")
+
+    def test_offset_dst_boundaries_and_utc_preserved(self):
+        batch = self.run_reader(FakeReader(page([hit("a", "2026-10-25T02:30:00+02:00"),
+                                                hit("b", "2026-10-25T02:30:00+01:00")])))
+        self.assertEqual(batch.events[0].occurred_at.tzinfo, timezone.utc)
+        self.assertEqual((batch.events[1].occurred_at - batch.events[0].occurred_at).total_seconds(), 3600)
+        self.run_reader(FakeReader(page([hit("a", START), hit("b", END)])))
+        self.failure([page([hit("old", "2026-10-24T23:59:59Z")])], "event_outside_window")
+        self.failure([page([hit("new", "2026-10-25T03:00:01Z")])], "event_outside_window")
+
+    def test_unknown_identity_and_no_auth_or_direction_are_visible(self):
+        data = hit()
+        data["_source"] = {"event": {}, "authentication": None, "target": []}
+        batch = self.run_reader(FakeReader(page([data])))
+        self.assertEqual(batch.summary["actor_id_present"], 0)
+        self.assertEqual(batch.summary["authentication_present"], 0)
+        self.assertEqual(batch.events[0].direction, "unknown")
+
+    def test_invalid_source_or_targets_fail_atomically(self):
+        for source, code in ((None, "invalid_event_source"), ({"event": {}, "target": {}}, "invalid_targets")):
+            data = hit()
+            data["_source"] = source
+            summary = self.failure([page([hit("good"), data])], code)
+            self.assertEqual(summary["records_validated"], 0)
+            self.assertEqual(summary["unique_events"], 0)
+
+    def test_redaction_and_no_payloads_in_summary(self):
+        batch = self.run_reader(FakeReader(page([hit()])))
+        text = json.dumps(batch.summary)
+        for marker in ("DO_NOT_PRINT", "synthetic-event", "synthetic-actor", "NFC", "2026-"):
+            self.assertNotIn(marker, text)
+        summary = self.failure([{"code": "DENIED", "msg": "DO_NOT_PRINT_SECRET"}], "api_refusal")
+        self.assertNotIn("DO_NOT_PRINT", json.dumps(summary))
+
+    def test_invalid_windows_and_limits(self):
+        for start, end in ((END, START), (START, START), (START, "2026-10-25T03:00:00.001Z")):
+            with self.assertRaises(ReadError):
+                Window(parse_time(start), parse_time(end))
+        for limit in (0, -1, True):
+            with self.assertRaises(ReadError):
+                self.run_reader(FakeReader(), max_pages=limit)
+
+
+class TransportTests(unittest.TestCase):
+    def test_request_is_only_log_search_with_query_pagination(self):
+        reader = AccessLogReader("https://console.example:14445", "synthetic-token")
+        response = Mock()
+        response.read.return_value = json.dumps(page([])).encode()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        reader._opener = Mock()
+        reader._opener.open.return_value = response
+        reader.fetch_page(WINDOW, 2, 100)
+        req = reader._opener.open.call_args.args[0]
+        self.assertEqual(req.full_url, "https://console.example:14445/api/v1/developer/system/logs?page_num=2&page_size=100")
+        self.assertEqual(req.method, "POST")
+        self.assertEqual(json.loads(req.data), {"topic": "door_openings", "since": int(WINDOW.start.timestamp()),
+                                               "until": int(WINDOW.end.timestamp())})
+        self.assertEqual(req.get_header("Authorization"), "Bearer synthetic-token")
+
+    def test_http_and_transport_errors_have_fixed_codes(self):
+        reader = AccessLogReader("https://console.example", "synthetic-token")
+        for status, code in ((401, "unauthenticated"), (403, "forbidden"), (429, "rate_limited"),
+                             (500, "http_error"), (302, "http_error")):
+            reader._opener = Mock()
+            reader._opener.open.side_effect = HTTPError("secret-url", status, "secret-body", {}, BytesIO())
+            with self.assertRaises(ReadError) as caught:
+                reader.fetch_page(WINDOW, 1, 2)
+            self.assertEqual(str(caught.exception), code)
+        for failure in (URLError("secret-host"), TimeoutError("secret-host")):
+            reader._opener.open.side_effect = failure
+            with self.assertRaisesRegex(ReadError, "^transport_error$"):
+                reader.fetch_page(WINDOW, 1, 2)
+
+    def test_invalid_json_and_response_size(self):
+        reader = AccessLogReader("https://console.example", "synthetic-token")
+        for body, code in ((b"secret-not-json", "invalid_json"), (b"x" * (8 * 1024 * 1024 + 1), "response_too_large")):
+            response = Mock()
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=False)
+            response.read.return_value = body
+            reader._opener = Mock()
+            reader._opener.open.return_value = response
+            with self.assertRaisesRegex(ReadError, "^" + code + "$"):
+                reader.fetch_page(WINDOW, 1, 2)
+
+    def test_unsafe_config_rejected(self):
+        for url in ("http://console.example", "https://user:pass@console.example", "https://console.example/path",
+                    "https://console.example?token=x", "https://console.example#fragment", "https://console.example:bad"):
+            with self.assertRaises(ReadError):
+                AccessLogReader(url, "token")
+        for token in ("", "a\nb", "a b", "a\x7fb", "tökén"):
+            with self.assertRaises(ReadError):
+                AccessLogReader("https://console.example", token)
+        for timeout in (0, -1, float("nan"), float("inf")):
+            with self.assertRaises(ReadError):
+                AccessLogReader("https://console.example", "token", timeout=timeout)
+
+
+class CliTests(unittest.TestCase):
+    args = ["--base-url", "https://console.example", "--console-id", "DO_NOT_PRINT_CONSOLE", "--start", START, "--end", END]
+
+    def invoke(self, reader, extra=()):
+        output = StringIO()
+        with patch("attendance_bridge.__main__.AccessLogReader", return_value=reader), redirect_stdout(output):
+            status = main(self.args + list(extra))
+        return status, json.loads(output.getvalue())
+
+    def test_success_exit_and_redaction(self):
+        status, summary = self.invoke(FakeReader(page([hit()], size=100)))
+        self.assertEqual(status, 0)
+        self.assertTrue(summary["complete"])
+        self.assertNotIn("DO_NOT_PRINT", json.dumps(summary))
+
+    def test_partial_failure_exits_nonzero_with_counts(self):
+        status, summary = self.invoke(FakeReader(page([hit("a"), hit("b")], total=3), ReadError("transport_error")),
+                                      ["--page-size", "2"])
+        self.assertEqual(status, 1)
+        self.assertEqual(summary["failed_page"], 2)
+        self.assertFalse(summary["complete"])
+
+    def test_missing_token_fails_without_network(self):
+        with patch.dict(os.environ, {}, clear=True), redirect_stdout(StringIO()) as output:
+            self.assertEqual(main(self.args), 1)
+        self.assertEqual(json.loads(output.getvalue())["error"], "invalid_token")
+
+
+class HttpsIntegrationTests(unittest.TestCase):
+    """Real local TLS, generated temporary certificate, and real HTTP serialization."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.cert = str(Path(cls.tmp.name) / "cert.pem")
+        key = str(Path(cls.tmp.name) / "key.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-keyout", key, "-out", cls.cert, "-subj", "/CN=localhost",
+                        "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+        cls.requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                cls.requests.append((self.path, body, self.headers.get("Authorization")))
+                if cls.redirect:
+                    self.send_response(302)
+                    self.send_header("Location", "/forbidden-mutation")
+                    self.end_headers()
+                    return
+                number = 2 if "page_num=2&" in self.path else 1
+                data = page([hit("c")], 2, 3) if number == 2 else page([hit("a"), hit("b")], total=3)
+                encoded = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cls.cert, key)
+        cls.server.socket = context.wrap_socket(cls.server.socket, server_side=True)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.url = f"https://localhost:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.requests.clear()
+        type(self).redirect = False
+
+    def test_trusted_ca_fetches_all_pages(self):
+        batch = collect(AccessLogReader(self.url, "synthetic-token", ca_file=self.cert), "synthetic-console", WINDOW, page_size=2)
+        self.assertEqual(len(batch.events), 3)
+        self.assertEqual(len(self.requests), 2)
+        for path, body, auth in self.requests:
+            self.assertTrue(path.startswith("/api/v1/developer/system/logs?"))
+            self.assertEqual(body["since"], int(WINDOW.start.timestamp()))
+            self.assertEqual(auth, "Bearer synthetic-token")
+
+    def test_untrusted_certificate_is_rejected(self):
+        with self.assertRaisesRegex(ReadError, "^transport_error$"):
+            AccessLogReader(self.url, "synthetic-token").fetch_page(WINDOW, 1, 2)
+        self.assertEqual(self.requests, [])
+
+    def test_redirect_is_not_followed(self):
+        type(self).redirect = True
+        with self.assertRaisesRegex(ReadError, "^http_error$"):
+            AccessLogReader(self.url, "synthetic-token", ca_file=self.cert).fetch_page(WINDOW, 1, 2)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_cli_against_synthetic_https_endpoint(self):
+        result = subprocess.run([
+            os.sys.executable, "-m", "attendance_bridge", "--base-url", self.url,
+            "--console-id", "DO_NOT_PRINT_CONSOLE", "--start", START, "--end", END,
+            "--ca-file", self.cert, "--page-size", "2",
+        ], env={**os.environ, "UNIFI_ACCESS_TOKEN": "synthetic-token"},
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(result.stdout)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["records_validated"], 3)
+        self.assertEqual(len(self.requests), 2)
+        self.assertNotIn("DO_NOT_PRINT", result.stdout + result.stderr)
+        self.assertNotIn("synthetic-token", result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
