@@ -72,7 +72,7 @@ or its attendance logic.
 
 Use an original Python 3.11+ standard-library adapter for this first spike, limited
 to the single read-only official log endpoint. No general-purpose UniFi client,
-websocket, topology discovery, user management, configuration change, or iTop
+websocket, topology discovery, user management, configuration change, or destination
 writer is introduced. No external runtime dependency is required.
 
 This choice retains the complete pagination envelope for strict validation and
@@ -87,4 +87,5 @@ sources, not a universal version adapter. See [the spike guide](read-only-spike.
 for validation rules, deliberate limitations, and pending live checks. Runtime
 choice and dependency selection can be revisited after the source schema is
 verified on the actual console. Production persistence, checkpointing, retention,
-identity matching, and destination delivery remain later milestones.
+and a connector-neutral event contract remain later bridge milestones.
+Destination connectors and their mappings are separate future work.

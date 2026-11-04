@@ -27,7 +27,7 @@ or fragment. No universal API port is assumed. Omit `--ca-file` when the normal
 trust store already trusts the console. A supplied CA augments the normal trust
 store; TLS verification is always enabled. Inherited HTTP/HTTPS proxy settings
 remain active. Redirects are rejected so a query cannot redirect its token or
-change its method. The command has no iTop connection or configuration-write path.
+change its method. The command has no destination connection or configuration-write path.
 
 Both times must include `Z` or a numeric offset, have whole-second precision, and
 define an increasing window at or after the Unix epoch. The reader issues only
@@ -50,29 +50,66 @@ wrong counters, truncated/oversized pages, or an exactly repeated page fail the
 whole run. Each hit must have a nonempty string `_id`, an offset-aware ISO 8601
 `@timestamp` (up to millisecond precision), and an `_source.event` object. If
 `_source.event.published` is present, it must be an integer in epoch milliseconds
-and agree with `@timestamp` within one millisecond. A different source schema is a
-visible validation failure, not an invitation to guess field names or units.
+and agree with `@timestamp` at its declared precision. For a whole-second ISO
+timestamp, published milliseconds must fall within that same UTC second. With
+one, two, or three fractional digits, agreement is within the same 100 ms, 10 ms,
+or 1 ms bucket respectively. A value before the bucket or at its exclusive end
+fails; this is not a symmetric one-second tolerance. Wrong units, non-integers,
+null values, and disagreements still fail visibly. No field names or units are
+guessed.
 
-The client accepts both window endpoints inclusively and rejects events outside
-the window. Actual controller boundary semantics, ordering, and late-arrival
-behavior still require live verification. A fixed total and valid pages cannot
+The client checks window membership against `@timestamp` inclusively and retains
+`published` separately at its original millisecond precision. At an inclusive
+end boundary, `published` can be later within the final timestamp bucket. The
+controller returned an exact-second sample at both endpoints, but a visitor call
+with subsecond `published` was included at the lower endpoint and excluded at the
+upper endpoint of its whole-second `@timestamp`. This suggests source filtering
+uses finer precision; do not assume all endpoint records are included. Use
+overlapping windows and console-scoped deduplication in a future collector.
+A fixed total and valid pages cannot
 prove snapshot isolation: a moving source can replace records without changing
 its count. Narrow historical windows and later overlapping reconciliation remain
 necessary for a production collector.
 
 The library returns an in-memory `Batch` only after every page succeeds. Minimal
-events contain `(console_id, event_id)`, the source instant converted to UTC, and
-unknown direction. Duplicate IDs within the console are counted and collapsed;
-the same ID with a different timestamp is an error. Different IDs with identical
+events contain `(console_id, event_id)`, `occurred_at` from `@timestamp` in UTC,
+optional UTC `published_at`, declared timestamp precision, source type/result
+codes, category/outcome, and unknown direction. Both source instants are preserved
+without replacing a coarse timestamp with an inferred precise one. Duplicate IDs
+within the console are counted and collapsed; a duplicate with conflicting
+normalized fields is an error. Different IDs with identical
 times remain separate. Identity matching is not attempted. No direction is
 inferred from unlocks, target positions, or alternating events.
+
+Classification uses exact source codes observed on the test installation:
+
+| Source type | Category | Outcome |
+| --- | --- | --- |
+| `access.door.unlock` | `door_unlock` | `ACCESS` → `access`, `BLOCKED` → `blocked`, `INCOMPLETE` → `incomplete`; other results → `unknown` |
+| `access.remotecall.request` | `visitor_call` | `unknown`, including result `SUCCESS` |
+| Missing or other type | `unsupported` | `unknown` |
+
+The topic `door_openings` includes visitor calls and failed attempts. Neither the
+topic, a door target, nor a generic `SUCCESS` establishes successful door access.
+Only a `door_unlock` with result `ACCESS` contributes to `access_reported_events`;
+even that is not proof of physical passage. Visitor calls and unknown types remain
+in the batch for resolution; nothing is silently dropped. Missing or null codes remain
+unknown; supplied non-string, empty, control-containing, or oversized codes fail
+validation. No destination mapping or delivery is implemented. Categories and
+outcomes describe source records, not attendance eligibility. Consumer-specific
+selection rules belong to future connectors or applications.
 
 The CLI prints one aggregate JSON object and exits 0 on success. It never prints
 the batch. Counts include validated records, unique events, duplicates, pages,
 and presence of actor ID, result, authentication method, and targets typed `door`
 or `reader`. These presence counters count records, not distinct people or doors;
 target type vocabulary and required field availability still need live checks.
-`direction_unknown` counts unique events. No personal names, IDs, tokens, URLs,
+`direction_unknown` and category/outcome counters count unique events. Categories
+are `door_unlock_events`, `visitor_call_events`, and `unclassified_events`;
+`unsupported_events` combines visitor calls and unclassified events. Outcomes are
+`access_reported_events`, `blocked_events`, `incomplete_events`, and
+`unknown_outcome_events`. These counters commit only after a full page validates
+and do not double-count duplicate IDs. No personal names, IDs, tokens, URLs,
 individual event times, result strings, or authentication values are printed.
 
 On failure it exits 1 with `complete: false`, a fixed error code, and, for
@@ -110,11 +147,78 @@ anonymous events, redaction, CLI exits, HTTP errors, and local HTTPS with a trus
 CA, an untrusted certificate, and rejected redirects. The local HTTPS tests need
 permission to bind a loopback socket. No test uses real people or a live console.
 
-Live checks passed: none. Before calling this milestone live-accepted, record the
-actual console and Access application versions in an external pilot report and
-verify a known multi-page historical window, source IDs and timestamp units,
-ordering and interval boundaries, available history, actor/result/authentication
-and door/reader fields, and failed/remote/anonymous/scheduled unlock examples.
-Verify that denied access and rate limits fail visibly. No controller endpoint,
-credentials, or hardware was available for these checks. iTop writes and their
-zero-duration/calendar checks belong to a later milestone.
+Live validation on 2026-11-02 tested this follow-up to reader revision
+`50b0b8467ece54a198bd1297a47fefa1a0042ff1`; the restricted external pilot report
+records a SHA-256 of the tested reader source. The operator reported **UniFi OS
+5.1.33** and **Access 4.3.24** from the console UI; public metadata did not expose
+recognized version fields, so these were not independently verified by API.
+
+The developer log API responded on port 12445. An initial Integrations key
+returned HTTP 401, surfaced as `unauthenticated` before any completed page. A
+replacement Access application token worked. The official
+[Access API guide](https://assets.identity.ui.com/unifi-access/api_reference.pdf),
+section 1.1, places token creation under Access > Settings > General > Advanced >
+API Token. Actual least-privilege scope assignment remains independently
+unverified.
+
+Normal TLS certificate verification failed. The operator explicitly authorized
+an untrusted-TLS exception in external temporary probes; repository defaults and
+CLI still verify TLS and provide no insecure option. The console's identity was
+not verified during live tests. No configuration changes or automatic retries
+were performed. No token, personal identifiers, or raw events were persisted.
+
+Automated checks passed: **40 tests** on Python 3.14.4, including precise/coarse
+timestamp agreement, wrong-unit and cross-second rejection, category/outcome
+separation, unsupported-event visibility, conflicting duplicates, page-atomic
+counters, synthetic delayed events on overlap, redaction, CLI, pagination,
+failure/replay, and local HTTPS trust/redirect behavior. `git diff --check` passed.
+
+Live checks passed (limited to the queried console and windows):
+
+| Query | Pages | Unique records | Reported access | Blocked | Incomplete | Visitor calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Seven complete UTC days, page size 5 | 16 | 79 | 67 | 9 | 1 | 2 |
+| Same window replay, page size 100 | 1 | 79 | 67 | 9 | 1 | 2 |
+| Thirty-day sample, page size 100 | 4 | 310 | 262 | 26 | 4 | 18 |
+
+- Seven-day replay returned identical IDs, both UTC timestamps, categories, and
+  outcomes. No duplicates were observed; all directions remained unknown.
+- A six-day overlap returned the same 63-event subset of the original window.
+  This validates immediate overlap reconciliation, not real delayed arrivals or
+  snapshot isolation.
+- Both original timestamp blockers were `access.remotecall.request`, identified
+  by the operator as visitor calls. Their published timestamps were 58 ms and
+  945 ms after whole-second `@timestamp`. Both now validate in the same precision
+  bucket, retain both instants, and count as unsupported visitor calls. A visitor
+  call's `SUCCESS` is not counted as access.
+- One exact-second boundary sample was returned at both query endpoints. A
+  visitor call with subsecond `published` was returned at the lower endpoint but
+  excluded at the upper endpoint of its whole-second canonical timestamp. This
+  limits the earlier inclusive-boundary observation; overlap is necessary.
+- A locally injected page-2 transport failure after a real first page reported
+  one completed page and five validated records with no batch returned. Replaying
+  the full window retrieved the same 79 events. No console outage was induced.
+- Two fresh interpreter processes each replayed all 79 records identically,
+  compared using an ephemeral keyed digest in memory. This verifies stateless
+  full-window replay across process restarts; no checkpoint or database exists.
+- The thirty-day sample returned records up to 27 whole days before its end.
+  This is observed availability, not a retention limit or history-completeness
+  guarantee.
+- In the seven-day sample, all 79 records had results and door IDs, 77 had an
+  authentication provider and 67 an actor ID. No target typed `reader` with an ID
+  was observed. Authentication enums included NFC, MOBILE_TAP, WALLET_NFC_IPHONE,
+  and CALL; these do not establish entry/exit direction or independently certify
+  a physical unlock method.
+
+Checks still pending: trusted TLS identity; independently verified log-view-only
+token scope; an operator-certified event inventory; broader source timestamp,
+ordering/boundary and late-arrival behavior; actual retention settings and history
+gaps; reader/direction availability; a valid token denied log permission; and
+actual rate-limit behavior. No rate limit was deliberately triggered. Persistent
+restart recovery and a connector-neutral event contract remain later bridge
+milestones. Destination connectors and their acceptance checks are separate future
+work. No hardware compatibility or delivery guarantee is claimed.
+
+Remote, exit-button, and scheduled unlock scenarios are optional source-coverage
+checks and do not block bridge acceptance. They must not be interpreted as
+attendance evidence; the bridge does not implement attendance-selection policy.
