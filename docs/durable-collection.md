@@ -12,10 +12,10 @@ is on Linux. Do not use a network filesystem or share the file across hosts.
 
 ## First run and resume
 
-Use a trusted HTTPS origin and CA, a stable scope for one console, and a token
+Prefer a trusted HTTPS origin and CA, a stable scope for one console, and a token
 restricted to log viewing. The token file must be regular, owner-only, and at most
 32 KiB; symlinks are rejected. Alternatively use `UNIFI_ACCESS_TOKEN`. Neither the
-token nor response bodies are printed. No insecure-TLS option is available.
+token nor response bodies are printed. TLS verification is enabled by default.
 
 Example paths, origin, IDs, and dates below are placeholders:
 
@@ -28,6 +28,22 @@ python3 -m attendance_bridge poll \
   --ca-file /path/to/trusted-console-ca.pem \
   --start 2026-10-25T00:00:00Z
 ```
+
+For a connection whose certificate you explicitly choose not to verify, replace
+the `--ca-file` argument with `--insecure`. These options cannot be combined.
+Insecure mode disables certificate-chain, expiry, and hostname verification,
+allowing server impersonation that can expose the bearer token and source events.
+HTTPS, inherited proxy settings, and redirect blocking remain in effect.
+The CLI prints a fixed warning to stderr and marks JSON results, including
+failures, with `"tls_verification": "disabled"`. This describes the requested
+mode, not a verified source identity or successful connection.
+
+The insecure choice is not saved in SQLite or inferred from a previous failure.
+Supply it on every `poll` invocation that needs it; later calls without the flag
+verify certificates normally. It does not alter the event contract, checkpoint
+rules, or partial-failure behavior. A verified certificate or issuing CA supplied
+with `--ca-file` remains preferred. An insecure poll does not satisfy the trusted
+source-identity acceptance check.
 
 The state directory must be owned by the running account and have no group/other
 permissions. A missing final directory is created with mode 0700; database and
@@ -289,6 +305,12 @@ hardlink review and regression fix, the full suite passed **109 tests** on Pytho
 and lock paths are rejected without damaging the active collector or changing
 the linked file's permissions. No third-party Python package was installed.
 `git diff --check` and local Markdown link checks passed.
+
+The later explicit TLS-option update passed all 121 tests under both permission
+masks, including a real local HTTPS polling process that succeeds with
+`--insecure` and a fresh process that fails verification without it. The first
+process's committed records remain intact and the failed cycle does not advance
+the checkpoint. No live persistent pilot was performed for this update.
 
 Live checks for the new persistent collector are pending; earlier
 [source-reader live observations](read-only-spike.md) do not prove storage or

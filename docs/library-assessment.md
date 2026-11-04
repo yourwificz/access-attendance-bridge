@@ -77,11 +77,18 @@ websocket, topology discovery, user management, configuration change, or destina
 writer is introduced. No external runtime dependency is required.
 
 This choice retains the complete pagination envelope for strict validation and
-keeps the token scoped to log reads. It always verifies TLS, accepts an additional
+keeps the token scoped to log reads. It verifies TLS by default, accepts an additional
 trusted CA, honors inherited proxies, blocks redirects, bounds page count/record
 count/response size, and propagates partial failures as fixed redacted codes.
 Returning an in-memory batch happens only after all pages validate; the CLI emits
 aggregate counts only. UTC source instants and console-scoped IDs are preserved.
+
+The current reader also supports the user-requested explicit `insecure=True`
+library option and `--insecure` CLI flag. They disable certificate and hostname
+verification for the invocation without falling back silently or changing the
+HTTPS-only endpoint restriction. The CLI exposes this mode in warnings and
+aggregate diagnostics; a trusted CA remains preferred. See the
+[spike guide](read-only-spike.md) for the security tradeoff.
 
 The implemented schema is a testable hypothesis supported by the two TypeScript
 sources, not a universal version adapter. See [the spike guide](read-only-spike.md)

@@ -27,9 +27,26 @@ The example hostname and port are placeholders. `--base-url` must be an explicit
 HTTPS origin (scheme, hostname, optional port), without credentials, path, query,
 or fragment. No universal API port is assumed. Omit `--ca-file` when the normal
 trust store already trusts the console. A supplied CA augments the normal trust
-store; TLS verification is always enabled. Inherited HTTP/HTTPS proxy settings
+store; certificate-chain, expiry, and hostname checks are enabled by default.
+Inherited HTTP/HTTPS proxy settings
 remain active. Redirects are rejected so a query cannot redirect its token or
 change its method. The command has no destination connection or configuration-write path.
+
+For an explicitly accepted untrusted-certificate connection, replace
+`--ca-file /path/to/trusted-console-ca.pem` in the example with `--insecure`.
+The options are mutually exclusive. `--insecure` disables certificate-chain,
+expiry, and hostname verification for this invocation; it still requires HTTPS,
+honors proxy settings, and rejects redirects. It does not retry automatically
+after a verification failure or persist the choice for later invocations. A
+verified certificate or issuing CA supplied with `--ca-file` remains preferred.
+
+An insecure connection cannot authenticate the console. Server impersonation can
+expose the bearer token and source events. When requested, insecure mode emits a
+fixed warning to stderr and adds `"tls_verification": "disabled"` to JSON
+diagnostics, including failure results. This marker reports the requested mode;
+it does not establish that a connection succeeded or that source identity was
+verified. Library callers opt in with `AccessLogReader(..., insecure=True)`;
+the default remains `False`.
 
 Both times must include `Z` or a numeric offset, have whole-second precision, and
 define an increasing window at or after the Unix epoch. The reader issues only
@@ -175,9 +192,11 @@ API Token. Actual least-privilege scope assignment remains independently
 unverified.
 
 Normal TLS certificate verification failed. The operator explicitly authorized
-an untrusted-TLS exception in external temporary probes; repository defaults and
-CLI still verify TLS and provide no insecure option. The console's identity was
-not verified during live tests. No configuration changes or automatic retries
+an untrusted-TLS exception in external temporary probes; the CLI had no insecure
+option at the time. The console's identity was not verified during live tests.
+The current CLI verifies TLS by default and now offers the explicit `--insecure`
+option described above; those earlier probes did not exercise that option.
+No configuration changes or automatic retries
 were performed. No token, personal identifiers, or raw events were persisted.
 
 The initial source-reader follow-up passed **40 tests** on Python 3.14.4, including precise/coarse

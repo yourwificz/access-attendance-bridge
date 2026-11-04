@@ -44,7 +44,10 @@ Do not claim hardware compatibility or delivery guarantees from documentation al
 
 ## Security and data
 
-Verify TLS; support a trusted CA rather than disabling certificate verification.
+Verify TLS by default and support a trusted CA. Certificate verification may be
+disabled only through the explicitly requested `--insecure` option (or its
+library equivalent). Never fall back silently or persist that choice in state;
+keep HTTPS and redirect blocking, and make insecure mode visible in diagnostics.
 Use read-only source permissions. The collector must not require destination credentials.
 Never commit credentials, raw production events, personal identifiers, local databases, or exports.
 Do not log authentication headers or full event payloads by default.

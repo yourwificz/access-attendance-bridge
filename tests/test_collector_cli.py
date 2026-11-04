@@ -1,6 +1,6 @@
 """CLI safety and redaction using synthetic sources and temporary state only."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import timedelta
 from io import StringIO
 import json
@@ -67,6 +67,52 @@ class DurableCliTests(unittest.TestCase):
         self.assertEqual(result["health"]["failed_page"],2)
         self.assertEqual(result["health"]["buffered_events"],0)
         self.assertEqual(result["health"]["failure_phase"],"collection")
+
+    def test_insecure_poll_warns_and_marks_success_or_setup_failure(self):
+        for reader, setup_error, expected in ((History(source_hit("a", 15)), None, 0),
+                                              (None, BridgeError("invalid_token"), 1)):
+            with self.subTest(exit_code=expected), redirect_stderr(StringIO()) as errors:
+                status, result = self.invoke(self.poll_args() + ["--insecure"],
+                                             reader=reader, setup_error=setup_error)
+            self.assertEqual(status, expected)
+            self.assertEqual(result["tls_verification"], "disabled")
+            self.assertEqual(errors.getvalue().count("WARNING:"), 1)
+            self.assertIn("--insecure", errors.getvalue())
+            self.assertNotIn("DO_NOT_PRINT", errors.getvalue())
+            if expected:
+                self.assertEqual(result["error"], "invalid_token")
+                self.assertEqual(result["failure_phase"], "setup")
+
+    def test_insecure_poll_failure_keeps_mode_visible_and_checkpoint_unchanged(self):
+        reader = History(source_hit("a", 15), source_hit("b", 45))
+        reader.fail = lambda window, number: number == 2
+        with redirect_stderr(StringIO()) as errors:
+            status, result = self.invoke(self.poll_args() + ["--insecure"], reader=reader)
+        self.assertEqual(status, 1)
+        self.assertEqual(result["tls_verification"], "disabled")
+        self.assertEqual(result["error"], "transport_error")
+        self.assertEqual(result["health"]["buffered_events"], 0)
+        self.assertEqual(result["health"]["checkpoint_utc"], "2026-10-25T00:00:00.000Z")
+        self.assertEqual(errors.getvalue().count("WARNING:"), 1)
+
+    def test_tls_option_conflict_and_offline_insecure_flag_fail_before_io(self):
+        cases = [self.poll_args() + ["--insecure", "--ca-file", "unused.pem"],
+                 ["status", *self.common, "--insecure"],
+                 ["forget-source", *self.common, "--insecure"],
+                 ["prune", "--state-file", str(self.path), "--before", START.isoformat(), "--insecure"],
+                 ["backup", "--state-file", str(self.path), "--output-file", str(self.path)+".bak", "--insecure"]]
+        for args in cases:
+            with self.subTest(command=args[0]):
+                output, errors = StringIO(), StringIO()
+                with (patch("attendance_bridge.collector_cli.AccessLogReader") as constructor,
+                      redirect_stdout(output), redirect_stderr(errors)):
+                    with self.assertRaises(SystemExit) as caught:
+                        main(args)
+                self.assertEqual(caught.exception.code, 2)
+                constructor.assert_not_called()
+                self.assertEqual(output.getvalue(), "")
+                self.assertNotIn("WARNING:", errors.getvalue())
+                self.assertFalse(self.path.exists())
 
     def block_source_updates(self):
         with EventStore(self.path) as store:
