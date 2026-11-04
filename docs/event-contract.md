@@ -103,7 +103,7 @@ or consumer subscription interface in this milestone.
 
 ## Validation
 
-The full synthetic suite passes 107 tests, including contract shape/version
+The full synthetic suite passes 109 tests, including contract shape/version
 validation, reference minimization, unknown values, precision, and storage/CLI
 integration. A live in-memory check on the previously tested console round-tripped
 all 79 records through v1 identically, preserving 67 actor references, 79 door

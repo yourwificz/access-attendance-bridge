@@ -126,6 +126,32 @@ except StoreError as exc:
         with self.assertRaisesRegex(StoreError, "^insecure_state_file$"):
             EventStore(link)
 
+    def test_hardlinked_state_cannot_bypass_active_collector_lock(self):
+        alias = Path(self.tmp.name)/"alias.sqlite"
+        with self.initialized() as store:
+            # Make the committed schema visible in the database itself. Without
+            # the link check, the alias opens a second SQLite connection with
+            # different WAL/SHM and advisory-lock paths for this same inode.
+            store.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            os.link(self.path, alias)
+            with self.assertRaisesRegex(StoreError, "^insecure_state_file$"):
+                EventStore(alias)
+            self.assertEqual(store.source(KIND, INSTANCE)["checkpoint_utc"],
+                             "2026-10-25T00:00:00.000Z")
+            self.assertEqual(store.commit_batch(KIND, INSTANCE, START, END, [record()], NOW), 1)
+            self.assertEqual(store.records(KIND, INSTANCE), (record(),))
+
+    def test_hardlinked_lock_is_rejected_without_changing_original_file(self):
+        original = Path(self.tmp.name)/"original"
+        original.write_bytes(b"DO_NOT_MODIFY")
+        original.chmod(0o640)
+        os.link(original, str(self.path)+".lock")
+        with self.assertRaisesRegex(StoreError, "^invalid_state_file$"):
+            EventStore(self.path)
+        self.assertEqual(original.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(original.read_bytes(), b"DO_NOT_MODIFY")
+        self.assertFalse(self.path.exists())
+
     def test_retention_uses_first_collection_time_and_forgetting_is_scoped(self):
         with self.initialized() as store:
             old = record("old", collected=NOW)

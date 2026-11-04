@@ -46,7 +46,8 @@ class EventStore:
                 raise StoreError("insecure_state_directory")
             lock_path = str(path) + ".lock"
             self._lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            if not stat.S_ISREG(os.fstat(self._lock_fd).st_mode):
+            lock_info = os.fstat(self._lock_fd)
+            if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_nlink != 1:
                 raise StoreError("invalid_state_file")
             os.fchmod(self._lock_fd, 0o600)
             try:
@@ -58,7 +59,8 @@ class EventStore:
                 os.close(fd)
             except FileExistsError:
                 info = path.lstat()
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or info.st_uid != os.geteuid()
                         or info.st_mode & 0o077):
                     raise StoreError("insecure_state_file")
             self.connection = sqlite3.connect(str(path), timeout=5, isolation_level=None)

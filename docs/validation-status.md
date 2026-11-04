@@ -30,6 +30,17 @@ rejection regardless of the inherited umask. CI runs the complete suite under
 both masks on Python 3.11, 3.12, and 3.14. Current CI results must be checked on
 the PR; configuring that matrix alone is not a passing result.
 
+The pre-merge security review on 2026-11-04 found that a hardlink alias could
+bypass the per-path process lock and give one database conflicting WAL paths.
+Database and lock files now require a single filesystem link. Two regression
+tests verify rejection without damaging the active collector or changing the
+linked original's permissions. All **109 tests** passed locally under both
+permission masks on Python 3.12.14 / SQLite 3.53.1 with resource warnings treated
+as errors. The review also checked source TLS/token handling, redirects,
+redaction, pagination bounds, contract validation, transactional recovery, and
+backup/retention paths. This code review does not replace live deployment or
+credential-scope checks.
+
 | Acceptance area | Verified behavior | Evidence |
 | --- | --- | --- |
 | Bounded collection | Every reported page must validate; changing totals, repeated pages, limits, malformed records, and partial retrieval fail visibly | [Source tests](../tests/test_access_logs.py) |
@@ -41,7 +52,7 @@ the PR; configuring that matrix alone is not a passing result.
 | Event visibility | Visitor calls, blocked/incomplete outcomes, anonymous records, and unsupported source types remain represented without consumer eligibility rules | [Collector tests](../tests/test_collector.py), [contract tests](../tests/test_events.py) |
 | History coverage | Operator-asserted history gaps block polling; empty queries do not establish complete history | [Collector tests](../tests/test_collector.py) |
 | Clock safety | Future starts fail; rollback after a successful or failed attempt is detected across restarts without advancing progress | [Collector tests](../tests/test_collector.py) |
-| State safety | Private permissions, process locking, schema constraints, foreign keys, and unknown database-version rejection are checked | [Storage tests](../tests/test_store.py) |
+| State safety | Private permissions, process locking, hardlink/symlink rejection, schema constraints, foreign keys, and unknown database-version rejection are checked | [Storage tests](../tests/test_store.py) |
 | Retention and recovery | Explicit pruning preserves checkpoints; source deletion is scoped; standalone WAL-inclusive snapshots preserve state and support resumed collection | [Storage tests](../tests/test_store.py), [CLI tests](../tests/test_collector_cli.py) |
 | Failure observability | Setup failures persist for existing sources; original errors survive failed diagnostic writes or health reads; health failures cannot relabel a committed batch | [CLI tests](../tests/test_collector_cli.py) |
 | CLI privacy | Diagnostics expose fixed codes and aggregate counts; tests check that synthetic token, identity, payload, and path markers do not appear | [CLI tests](../tests/test_collector_cli.py), [source tests](../tests/test_access_logs.py) |

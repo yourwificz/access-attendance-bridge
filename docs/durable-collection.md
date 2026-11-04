@@ -31,8 +31,10 @@ python3 -m attendance_bridge poll \
 
 The state directory must be owned by the running account and have no group/other
 permissions. A missing final directory is created with mode 0700; database and
-lock files use mode 0600. Insecure existing files/directories are rejected. Keep
-the directory outside Git and restrict backups as well.
+lock files use mode 0600. Insecure existing files/directories are rejected.
+Database and lock files must have a single filesystem link; hardlink aliases
+are rejected to prevent bypassing the per-path lock or creating conflicting
+SQLite WAL files. Keep the directory outside Git and restrict backups as well.
 
 The first run requires an offset-aware, whole-second `--start` no later than the
 current collection time. A future start fails without registering a source.
@@ -69,7 +71,7 @@ advance past its failed page.
 ## Atomic state and recovery
 
 One OS advisory lock covers the collector's entire lifetime, including network
-retrieval. A second opener reports `collector_busy`; status and maintenance also
+retrieval. A second opener using the same path reports `collector_busy`; status and maintenance also
 take this lock and may need to wait for the polling process to exit. SQLite uses
 WAL, `synchronous=FULL`, foreign keys, and explicit transactions. Review the
 [Python transaction API](https://docs.python.org/3.11/library/sqlite3.html#transaction-control)
@@ -281,9 +283,12 @@ trusted local HTTPS test exercises the durable CLI across fresh processes.
 An additional trusted local HTTPS case sends a truncated later response whose
 received body is still valid JSON. The reader rejects it, leaves records and the
 checkpoint unchanged, and successfully replays after transport recovery.
-The full suite passed **107 tests** on Python 3.14.4 with SQLite 3.46.1; no
-third-party Python package was installed. `git diff --check` and local Markdown
-link checks passed.
+The earlier suite passed 107 tests on Python 3.14.4 with SQLite 3.46.1. After the
+hardlink review and regression fix, the full suite passed **109 tests** on Python
+3.12.14 with SQLite 3.53.1 under both `umask 022` and `077`. Hardlinked database
+and lock paths are rejected without damaging the active collector or changing
+the linked file's permissions. No third-party Python package was installed.
+`git diff --check` and local Markdown link checks passed.
 
 Live checks for the new persistent collector are pending; earlier
 [source-reader live observations](read-only-spike.md) do not prove storage or
