@@ -1,16 +1,23 @@
-# Access Attendance Bridge
+# UniFi Access Attendance Collector
 
-Collect and normalize UniFi Access events through an external modular bridge.
-Destination connectors will be separate future work.
+Collects UniFi Access events relevant to attendance tracking for future
+attendance-system integrations.
 
-**Status:** read-only historical-log diagnostic spike with synthetic tests. Live
-pagination, replay, and event classification passed for bounded windows on
-UniFi OS 5.1.33 / Access 4.3.24. Timestamp precision is preserved; visitor calls,
-blocked attempts, and incomplete attempts remain separate from reported access.
-Live tests used an operator-authorized TLS exception; full acceptance remains
-pending. No durable collector or destination connector yet.
+The collector reads the `door_openings` history topic, preserving reported access,
+unsuccessful attempts, visitor calls, and unknown records for context. It does
+not yet apply attendance-eligibility rules. The shared event contract stays
+independent of attendance-system vendors; each future connector will define its
+own selection, mapping, and delivery behavior. An access event is not proof of
+attendance.
 
-## Read-only diagnostic
+**Status:** read-only source reader, versioned neutral event contract, and opt-in
+SQLite collection with atomic checkpoints, overlap/reconciliation, health status,
+and explicit backup/retention/deletion commands. Source reads were live-tested on
+UniFi OS 5.1.33 / Access 4.3.24 using an operator-authorized TLS exception.
+Persistence is tested with synthetic data only; no production service is deployed.
+No destination connector is implemented.
+
+## UniFi Access read-only diagnostic
 
 Python 3.11+, standard library only. Supply `UNIFI_ACCESS_TOKEN` securely and run
 `python3 -m attendance_bridge --help`. The command requires an explicit HTTPS
@@ -19,18 +26,24 @@ aggregate diagnostics. It verifies TLS and fails visibly on partial retrieval.
 See [usage and remaining live checks](docs/read-only-spike.md) and the
 [client decision](docs/library-assessment.md).
 
+For opt-in persistence, run `python3 -m attendance_bridge poll --help` and read
+[collection, health, and retention](docs/durable-collection.md). One invocation
+processes one bounded step; it does not install a background service. Future
+consumers can use the [neutral event contract v1](docs/event-contract.md).
+
 Run synthetic tests with `python3 -m unittest discover -v` (OpenSSL and local
-loopback sockets required). The current bridge reads source logs only.
+loopback sockets required). The collector reads source logs only.
 
-## Next bridge milestones
+## Remaining collector acceptance
 
-- Define a versioned, connector-neutral event contract from the validated source data.
-- Add durable historical polling with overlapping windows and restart recovery.
-- Persist each collected batch and checkpoint atomically.
-- Keep unsupported events visible and expose collection health and history gaps.
+Verify trusted TLS, log-view-only token scope, actual source-history coverage,
+and real delayed-event behavior. Define production retention and deployment
+procedures before enabling live persistence. External scheduling and alert
+delivery are not configured.
+See [acceptance evidence and pending checks](docs/validation-status.md).
 
 An unlock is not proof of physical passage. Unknown direction stays unknown.
-The bridge does not calculate attendance or working time, synchronize identities,
+The collector does not calculate attendance or working time, synchronize identities,
 or implement destination-specific models, mappings, or writes.
 
 ## Implementation
@@ -38,7 +51,7 @@ or implement destination-specific models, mappings, or writes.
 Start with [the implementation plan](docs/implementation-plan.md) and [the library assessment](docs/library-assessment.md). Coding agents must follow [AGENTS.md](AGENTS.md).
 
 Source access remains read-only. No credentials or live personal data belong in
-this repository. Future connectors will consume the bridge's event contract and
+this repository. Future connectors will consume the collector's event contract and
 define their own destination behavior and acceptance checks.
 
 ## License

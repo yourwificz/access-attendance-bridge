@@ -1,14 +1,21 @@
-"""Print aggregate diagnostics only, including on partial failure."""
+"""UniFi Access Attendance Collector: print aggregate diagnostics only."""
 
 import argparse
 import json
 import os
+import sys
 
 from .access_logs import AccessLogReader, CollectionError, ReadError, Window, collect, parse_time
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in ("poll", "status", "prune", "forget-source", "backup"):
+        from .collector_cli import main as collector_main
+        return collector_main(argv)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        "Durable collection: python3 -m attendance_bridge poll --help; "
+        "local health: python3 -m attendance_bridge status --help"))
     parser.add_argument("--base-url", required=True, help="Explicit HTTPS origin from the installation's API documentation")
     parser.add_argument("--console-id", required=True, help="Stable configured source scope (never printed)")
     parser.add_argument("--start", required=True, help="ISO 8601 with offset, whole seconds")

@@ -2,15 +2,21 @@
 
 ## Scope
 
-Build an external modular bridge. The first source is UniFi Access. This project
-owns source collection, normalization, and a connector-neutral event boundary.
-Destination connectors are separate future work.
+Build UniFi Access Attendance Collector: collect and normalize UniFi Access
+events relevant to attendance tracking for future attendance-system integrations.
+This project owns source collection, normalization, and an event boundary
+independent of attendance-system vendors. Keep UniFi API behavior in the source
+adapter. Attendance-system connectors and destination vendor choices are separate
+future work; the collector must not depend on a particular attendance system.
 
 - Do not implement destination connectors, destination-specific field mappings,
-  business models, or writes as part of the current bridge work.
+  business models, or writes as part of the current collector work.
+- Do not name proposed destination products in the README, roadmap, contract,
+  or core configuration. Retain product names where needed for accurate source
+  documentation, upstream provenance, and licenses.
 - Do not synchronize identities, create users, change access policies, or unlock doors.
 - Do not calculate work sessions, attendance totals, payroll, or absences.
-- Do not encode attendance eligibility in the bridge. Future consumers define
+- Do not encode attendance eligibility in the collector. Future consumers define
   their own event-selection policies.
 - Use historical polling as the primary collection mechanism. Webhooks are out of scope for the initial version.
 - Use English for code, documentation, and commit messages.
@@ -39,7 +45,7 @@ Do not claim hardware compatibility or delivery guarantees from documentation al
 ## Security and data
 
 Verify TLS; support a trusted CA rather than disabling certificate verification.
-Use read-only source permissions. The current bridge must not require destination credentials.
+Use read-only source permissions. The collector must not require destination credentials.
 Never commit credentials, raw production events, personal identifiers, local databases, or exports.
 Do not log authentication headers or full event payloads by default.
 Use synthetic fixtures. Provide retention and deletion policies before production deployment.

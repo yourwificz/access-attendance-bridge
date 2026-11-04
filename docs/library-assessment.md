@@ -34,7 +34,7 @@ and lifecycle requirements unrelated to a log-only probe. Its generic page
 walker also treats absent pagination or an empty page as completion and accepts
 changing totals. That does not meet this spike's strict partial-read diagnostics
 without an additional page-validation layer. Reconsider this candidate when the
-bridge needs a broader client or a standalone public log transport becomes
+collector needs a broader client or a standalone public log transport becomes
 available; do not import its private source paths.
 
 ## realworldtech/aiounifiaccess
@@ -50,9 +50,10 @@ port (12445). Both can be overridden. Dependencies are `aiohttp>=3.9,<4` and
 `SystemLogManager.fetch()` puts page counters in the JSON body, unwraps away the
 top-level pagination, and parses the data as a list of models with `id`,
 `timestamp`, and `source`. That differs from the hit envelope and query-string
-pagination above and in the SchoolPass client. Models also default required
-identity/time fields to empty strings. Using private session methods or replacing
-the log manager would lose most of the value of this dependency for the spike.
+pagination above and in the reference attendance application's client. Models also
+default required identity/time fields to empty strings. Using private session
+methods or replacing the log manager would lose most of the value of this dependency
+for the spike.
 The schema conflict needs a live controller check; no compatibility is assumed.
 
 ## bootsie123/unifi-access-attendance
@@ -60,8 +61,8 @@ The schema conflict needs a live controller check; no compatibility is assumed.
 Reviewed `package.json`, `LICENSE`, `src/lib/UnifiAccessAPI.ts`, and
 `src/services/UnifiAccessService.ts`.
 
-This is a TypeScript application that delivers attendance to SchoolPass, with
-identity matching and school rules beyond our scope. Its log query uses
+This is a TypeScript application that delivers attendance to a third-party service,
+with identity matching and school rules beyond our scope. Its log query uses
 `data.hits`, epoch-second bounds, query-string page counters, and top-level total.
 However, its HTTPS agent sets `rejectUnauthorized: false`, errors can log response
 data, and subsequent pages use async Promise executors with no rejection path.
@@ -86,6 +87,20 @@ The implemented schema is a testable hypothesis supported by the two TypeScript
 sources, not a universal version adapter. See [the spike guide](read-only-spike.md)
 for validation rules, deliberate limitations, and pending live checks. Runtime
 choice and dependency selection can be revisited after the source schema is
-verified on the actual console. Production persistence, checkpointing, retention,
-and a connector-neutral event contract remain later bridge milestones.
+verified on the actual console. Follow-up work now adds a
+[neutral event contract](event-contract.md) and opt-in
+[SQLite collection/checkpoints and retention commands](durable-collection.md),
+using the same source reader and no new runtime dependency. Persistent collection
+is tested with synthetic data only; production deployment remains pending.
 Destination connectors and their mappings are separate future work.
+
+## Storage runtime follow-up
+
+The collector uses Python's built-in `sqlite3`, not an additional Python package.
+The evaluated VM runs Python 3.14.4 and SQLite 3.46.1; its reported SQLite source
+revision is `2024-08-13 09:16:08 c9c2ab54ba1f5f46360f1b4f35d849cd3f080e6fc2b6c60e91b16c63f69aalt1`.
+This records the installed build, not an upstream-version pin or a deployment
+compatibility claim. Upstream SQLite's delivered library is
+[dedicated to the public domain](https://www.sqlite.org/copyright.html).
+No SQLite source was copied or vendored. Production runtime versions must be
+recorded separately from this test VM.

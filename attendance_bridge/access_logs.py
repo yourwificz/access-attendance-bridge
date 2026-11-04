@@ -9,14 +9,11 @@ import re
 import ssl
 from urllib import error, parse, request
 
+from .errors import BridgeError
 
-class ReadError(Exception):
+
+class ReadError(BridgeError):
     """Only fixed, non-sensitive codes may cross the diagnostic boundary."""
-
-    def __init__(self, code):
-        self.code = code
-        super().__init__(code)
-
 
 class CollectionError(ReadError):
     def __init__(self, code, summary):
@@ -62,6 +59,10 @@ class Event:
     result: str | None = None
     category: str = "unsupported"
     outcome: str = "unknown"
+    actor_id: str | None = None
+    door_ids: tuple[str, ...] = ()
+    reader_ids: tuple[str, ...] = ()
+    authentication_method: str | None = None
 
 
 @dataclass(frozen=True)
@@ -111,9 +112,23 @@ class AccessLogReader:
         })
         try:
             with self._opener.open(req, timeout=self._timeout) as response:
-                raw = response.read(8 * 1024 * 1024 + 1)
-                if len(raw) > 8 * 1024 * 1024:
+                limit = 8 * 1024 * 1024
+                declared = response.getheader("Content-Length")
+                expected = None
+                if declared is not None:
+                    declared = declared.strip()
+                    if not re.fullmatch(r"[0-9]{1,20}", declared):
+                        raise ReadError("transport_error")
+                    expected = int(declared)
+                    if expected > limit:
+                        raise ReadError("response_too_large")
+                raw = response.read(limit + 1)
+                if len(raw) > limit:
                     raise ReadError("response_too_large")
+                # HTTPResponse.read(amount) can return a short body at EOF
+                # without raising IncompleteRead, even with a declared length.
+                if expected is not None and len(raw) != expected:
+                    raise ReadError("transport_error")
                 return json.loads(raw)
         except error.HTTPError as exc:
             status = exc.code
@@ -143,6 +158,18 @@ def _optional_code(event, key):
 def _milliseconds(value):
     delta = value - datetime(1970, 1, 1, tzinfo=timezone.utc)
     return (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
+
+
+def _reference(value):
+    # This console reports anonymous/unknown actor IDs as the empty string.
+    # Optional references are absent in that case; event identity stays strict.
+    if value == "":
+        return None
+    if value is not None and (not isinstance(value, str) or not value.strip()
+                              or len(value) > 1024
+                              or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+        raise ReadError("invalid_source_reference")
+    return value
 
 
 def _event(hit, console_id, window):
@@ -184,9 +211,24 @@ def _event(hit, console_id, window):
     # In particular, a visitor call's SUCCESS must never become access.
     outcome = ({"ACCESS": "access", "BLOCKED": "blocked", "INCOMPLETE": "incomplete"}
                .get(result, "unknown") if category == "door_unlock" else "unknown")
+    actor = source.get("actor")
+    actor_id = _reference(actor.get("id")) if isinstance(actor, dict) else None
+    targets = source.get("target", [])
+    if not isinstance(targets, list) or not all(isinstance(t, dict) for t in targets):
+        raise ReadError("invalid_targets")
+    target_ids = {}
+    for kind in ("door", "reader"):
+        target_ids[kind] = tuple(sorted(set(
+            value for target in targets if target.get("type") == kind
+            if (value := _reference(target.get("id"))) is not None)))
+    authentication = source.get("authentication")
+    method = (_optional_code({"authentication": authentication.get("credential_provider")}, "authentication")
+              if isinstance(authentication, dict) else None)
     return Event(console_id, event_id, occurred, published_at=published_at,
                  timestamp_precision_ms=precision_ms, event_type=event_type,
-                 result=result, category=category, outcome=outcome), source
+                 result=result, category=category, outcome=outcome,
+                 actor_id=actor_id, door_ids=target_ids["door"], reader_ids=target_ids["reader"],
+                 authentication_method=method), source
 
 
 def collect(reader, console_id, window, *, page_size=100, max_pages=1000, max_records=100000):
@@ -278,7 +320,7 @@ def collect(reader, console_id, window, *, page_size=100, max_pages=1000, max_re
                 ("unknown_outcome_events", "outcome", "unknown"),
             ):
                 summary[key] += sum(getattr(event, field) == value for event in new_events)
-            summary["unsupported_events"] = summary["visitor_call_events"] + summary["unclassified_events"]
+            summary["unsupported_events"] = summary["unclassified_events"]
             if summary["records_validated"] == total:
                 summary["complete"] = True
                 return Batch(tuple(events.values()), summary)

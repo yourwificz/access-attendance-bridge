@@ -11,6 +11,8 @@ exports/
 *.sqlite-*
 *.db
 *.db-*
+*.sqlite.lock
+*.db.lock
 *.log
 __pycache__/
 .venv/

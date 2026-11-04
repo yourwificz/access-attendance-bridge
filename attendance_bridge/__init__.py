@@ -1,1 +1,1 @@
-"""Read-only UniFi Access diagnostic spike."""
+"""UniFi Access Attendance Collector: source collection and neutral events."""

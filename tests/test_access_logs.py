@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
 
 from attendance_bridge.access_logs import (
     AccessLogReader, CollectionError, ReadError, Window, collect, parse_time,
@@ -220,7 +221,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(batch.summary["door_unlock_events"], 4)
         self.assertEqual(batch.summary["visitor_call_events"], 1)
         self.assertEqual(batch.summary["unclassified_events"], 2)
-        self.assertEqual(batch.summary["unsupported_events"], 3)
+        self.assertEqual(batch.summary["unsupported_events"], 2)
         self.assertEqual(batch.summary["access_reported_events"], 1)
         self.assertEqual(batch.summary["blocked_events"], 1)
         self.assertEqual(batch.summary["incomplete_events"], 1)
@@ -253,7 +254,7 @@ class CollectionTests(unittest.TestCase):
         data["_source"]["event"].update(type="access.remotecall.request", result="SUCCESS")
         batch = self.run_reader(FakeReader(page([data, data])))
         self.assertEqual(batch.summary["visitor_call_events"], 1)
-        self.assertEqual(batch.summary["unsupported_events"], 1)
+        self.assertEqual(batch.summary["unsupported_events"], 0)
         self.assertEqual(batch.summary["duplicates"], 1)
         broken = hit("bad")
         broken["_source"]["event"]["published"] += 1000
@@ -317,6 +318,7 @@ class TransportTests(unittest.TestCase):
     def test_request_is_only_log_search_with_query_pagination(self):
         reader = AccessLogReader("https://console.example:14445", "synthetic-token")
         response = Mock()
+        response.getheader.return_value = None
         response.read.return_value = json.dumps(page([])).encode()
         response.__enter__ = Mock(return_value=response)
         response.__exit__ = Mock(return_value=False)
@@ -348,6 +350,7 @@ class TransportTests(unittest.TestCase):
         reader = AccessLogReader("https://console.example", "synthetic-token")
         for body, code in ((b"secret-not-json", "invalid_json"), (b"x" * (8 * 1024 * 1024 + 1), "response_too_large")):
             response = Mock()
+            response.getheader.return_value = None
             response.__enter__ = Mock(return_value=response)
             response.__exit__ = Mock(return_value=False)
             response.read.return_value = body
@@ -367,6 +370,30 @@ class TransportTests(unittest.TestCase):
         for timeout in (0, -1, float("nan"), float("inf")):
             with self.assertRaises(ReadError):
                 AccessLogReader("https://console.example", "token", timeout=timeout)
+
+    def test_response_length_validation_and_early_size_limit(self):
+        reader = AccessLogReader("https://console.example", "synthetic-token")
+        raw = json.dumps(page([])).encode()
+        for length, code in ((str(len(raw)), None), (None, None),
+                             (str(len(raw)+1), "transport_error"),
+                             ("bad", "transport_error"), ("-1", "transport_error"),
+                             ("12, 12", "transport_error"),
+                             (str(8*1024*1024+1), "response_too_large")):
+            with self.subTest(length=length):
+                response = Mock()
+                response.__enter__ = Mock(return_value=response)
+                response.__exit__ = Mock(return_value=False)
+                response.getheader.return_value = length
+                response.read.return_value = raw
+                reader._opener = Mock()
+                reader._opener.open.return_value = response
+                if code:
+                    with self.assertRaisesRegex(ReadError, "^"+code+"$"):
+                        reader.fetch_page(WINDOW, 1, 2)
+                else:
+                    self.assertEqual(reader.fetch_page(WINDOW, 1, 2), page([]))
+                if code == "response_too_large":
+                    response.read.assert_not_called()
 
 
 class CliTests(unittest.TestCase):
@@ -422,12 +449,17 @@ class HttpsIntegrationTests(unittest.TestCase):
                     self.send_header("Location", "/forbidden-mutation")
                     self.end_headers()
                     return
-                number = 2 if "page_num=2&" in self.path else 1
-                data = page([hit("c")], 2, 3) if number == 2 else page([hit("a"), hit("b")], total=3)
+                query = parse_qs(urlsplit(self.path).query)
+                number = int(query["page_num"][0])
+                size = int(query["page_size"][0])
+                available = [h for h in (hit("a"),hit("b"),hit("c"))
+                             if body["since"]<=parse_time(h["@timestamp"]).timestamp()<=body["until"]]
+                data = page(available[(number-1)*size:number*size], number, len(available), size)
                 encoded = json.dumps(data).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(encoded)))
+                extra = 10 if number == cls.truncated_page else 0
+                self.send_header("Content-Length", str(len(encoded)+extra))
                 self.end_headers()
                 self.wfile.write(encoded)
 
@@ -449,6 +481,7 @@ class HttpsIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.requests.clear()
         type(self).redirect = False
+        type(self).truncated_page = None
 
     def test_trusted_ca_fetches_all_pages(self):
         batch = collect(AccessLogReader(self.url, "synthetic-token", ca_file=self.cert), "synthetic-console", WINDOW, page_size=2)
@@ -463,6 +496,27 @@ class HttpsIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ReadError, "^transport_error$"):
             AccessLogReader(self.url, "synthetic-token").fetch_page(WINDOW, 1, 2)
         self.assertEqual(self.requests, [])
+
+    def test_truncated_later_page_preserves_checkpoint_and_replays(self):
+        from attendance_bridge.collector import PollOptions, poll_once
+        from attendance_bridge.store import EventStore
+        type(self).truncated_page = 2
+        reader = AccessLogReader(self.url, "synthetic-token", ca_file=self.cert)
+        options = PollOptions(window_seconds=10800, settle_seconds=0, page_size=2)
+        with tempfile.TemporaryDirectory() as folder:
+            with EventStore(Path(folder)/"state.sqlite") as store:
+                with self.assertRaisesRegex(CollectionError, "^transport_error$"):
+                    poll_once(store, reader, "synthetic-console", WINDOW.end,
+                              start=WINDOW.start, options=options)
+                health = store.health("unifi_access", "synthetic-console", WINDOW.end)
+                self.assertEqual(health["failed_page"], 2)
+                self.assertEqual(health["records_before_failure"], 2)
+                self.assertEqual(health["buffered_events"], 0)
+                self.assertEqual(health["checkpoint_utc"], "2026-10-25T00:00:00.000Z")
+                type(self).truncated_page = None
+                result = poll_once(store, reader, "synthetic-console", WINDOW.end, options=options)
+                self.assertEqual(result["inserted_events"], 3)
+                self.assertEqual(result["health"]["consecutive_failures"], 0)
 
     def test_redirect_is_not_followed(self):
         type(self).redirect = True
@@ -484,6 +538,31 @@ class HttpsIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 2)
         self.assertNotIn("DO_NOT_PRINT", result.stdout + result.stderr)
         self.assertNotIn("synthetic-token", result.stdout + result.stderr)
+
+    def test_durable_cli_https_and_restart_with_private_token_file(self):
+        from attendance_bridge.store import EventStore
+        with tempfile.TemporaryDirectory() as folder:
+            state = str(Path(folder)/"state.sqlite")
+            token = Path(folder)/"token"
+            token.write_text("synthetic-token")
+            token.chmod(0o600)
+            args = [os.sys.executable,"-m","attendance_bridge","poll",
+                    "--state-file",state,"--base-url",self.url,"--console-id","DO_NOT_PRINT_CONSOLE",
+                    "--token-file",str(token),"--ca-file",self.cert,"--page-size","2",
+                    "--window-seconds","10800"]
+            first = subprocess.run(args+["--start",START],capture_output=True,text=True,timeout=10)
+            self.assertEqual(first.returncode,0,first.stderr)
+            self.assertEqual(json.loads(first.stdout)["inserted_events"],3)
+            resumed = subprocess.run(args,capture_output=True,text=True,timeout=10)
+            self.assertEqual(resumed.returncode,0,resumed.stderr)
+            self.assertEqual(json.loads(resumed.stdout)["inserted_events"],0)
+            for result in (first,resumed):
+                self.assertNotIn("DO_NOT_PRINT",result.stdout+result.stderr)
+                self.assertNotIn("synthetic-token",result.stdout+result.stderr)
+            with EventStore(state,create=False) as store:
+                self.assertEqual(len(store.records("unifi_access","DO_NOT_PRINT_CONSOLE")),3)
+                self.assertEqual(store.source("unifi_access","DO_NOT_PRINT_CONSOLE")["checkpoint_utc"],
+                                 "2026-10-25T06:00:00.000Z")
 
 
 if __name__ == "__main__":
