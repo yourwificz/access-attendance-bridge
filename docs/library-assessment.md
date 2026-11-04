@@ -50,9 +50,10 @@ port (12445). Both can be overridden. Dependencies are `aiohttp>=3.9,<4` and
 `SystemLogManager.fetch()` puts page counters in the JSON body, unwraps away the
 top-level pagination, and parses the data as a list of models with `id`,
 `timestamp`, and `source`. That differs from the hit envelope and query-string
-pagination above and in the SchoolPass client. Models also default required
-identity/time fields to empty strings. Using private session methods or replacing
-the log manager would lose most of the value of this dependency for the spike.
+pagination above and in the reference attendance application's client. Models also
+default required identity/time fields to empty strings. Using private session
+methods or replacing the log manager would lose most of the value of this dependency
+for the spike.
 The schema conflict needs a live controller check; no compatibility is assumed.
 
 ## bootsie123/unifi-access-attendance
@@ -60,8 +61,8 @@ The schema conflict needs a live controller check; no compatibility is assumed.
 Reviewed `package.json`, `LICENSE`, `src/lib/UnifiAccessAPI.ts`, and
 `src/services/UnifiAccessService.ts`.
 
-This is a TypeScript application that delivers attendance to SchoolPass, with
-identity matching and school rules beyond our scope. Its log query uses
+This is a TypeScript application that delivers attendance to a third-party service,
+with identity matching and school rules beyond our scope. Its log query uses
 `data.hits`, epoch-second bounds, query-string page counters, and top-level total.
 However, its HTTPS agent sets `rejectUnauthorized: false`, errors can log response
 data, and subsequent pages use async Promise executors with no rejection path.

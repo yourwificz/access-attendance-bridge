@@ -1,6 +1,6 @@
 # Bridge acceptance status
 
-Validation snapshot: 2026-11-02. The implemented bridge collects UniFi Access
+Validation snapshot: 2026-11-04. The implemented bridge collects UniFi Access
 history, normalizes events, and stores batches with atomic checkpoints. It has
 no destination connector or attendance-selection policy. Local synthetic
 acceptance is complete for the scenarios below; production acceptance remains
@@ -8,8 +8,8 @@ pending. This report describes the working tree, not a released artifact.
 
 ## Automated checks passed
 
-The full suite passed **107 tests** on Linux, Python **3.14.4**, and SQLite
-**3.46.1** using:
+The earlier 2026-11-02 run passed **107 tests** on Linux, Python **3.14.4**, and
+SQLite **3.46.1** using:
 
 ```sh
 python3 -W error::ResourceWarning -m unittest discover
@@ -21,6 +21,14 @@ uses synthetic source data, temporary local state, generated TLS certificates,
 and child processes. It does not require a production token or controller.
 The completed run emitted no resource warnings. No third-party Python package
 was installed. Relative Markdown file links were checked locally as well.
+
+Follow-up validation on 2026-11-04 passed all **107 tests** on Linux, Python
+**3.12.14**, and SQLite **3.53.1**, under both `umask 022` and `umask 077`, with
+resource warnings treated as errors. The permission fixtures now explicitly set
+their public-directory mode after creation, so the checks exercise directory
+rejection regardless of the inherited umask. CI runs the complete suite under
+both masks on Python 3.11, 3.12, and 3.14. Current CI results must be checked on
+the PR; configuring that matrix alone is not a passing result.
 
 | Acceptance area | Verified behavior | Evidence |
 | --- | --- | --- |
@@ -40,9 +48,9 @@ was installed. Relative Markdown file links were checked locally as well.
 
 These tests establish behavior under the tested conditions. They do not establish
 hardware durability, source snapshot isolation, exhaustive source retention,
-physical passage, or delivery to a future consumer. Compatibility with the
-documented Python 3.11 minimum has not been executed on a 3.11 interpreter in this
-validation run.
+physical passage, or delivery to a future consumer. The local validation runs
+used Python 3.12 and 3.14; Python 3.11 coverage is provided by the CI matrix when
+its checks pass. Record deployment-specific runtime builds separately.
 
 ## Earlier live checks passed, with limits
 

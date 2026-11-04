@@ -2,12 +2,17 @@
 
 ## Scope
 
-Build an external modular bridge. The first source is UniFi Access. This project
-owns source collection, normalization, and a connector-neutral event boundary.
-Destination connectors are separate future work.
+Build an external modular bridge from UniFi Access to attendance systems. This
+project owns source collection, normalization, and an event boundary independent
+of attendance-system vendors. Keep UniFi API behavior in the source adapter.
+Attendance-system connectors and destination vendor choices are separate future
+work; the current bridge must not depend on a particular attendance system.
 
 - Do not implement destination connectors, destination-specific field mappings,
   business models, or writes as part of the current bridge work.
+- Do not name proposed destination products in the README, roadmap, contract,
+  or core configuration. Retain product names where needed for accurate source
+  documentation, upstream provenance, and licenses.
 - Do not synchronize identities, create users, change access policies, or unlock doors.
 - Do not calculate work sessions, attendance totals, payroll, or absences.
 - Do not encode attendance eligibility in the bridge. Future consumers define

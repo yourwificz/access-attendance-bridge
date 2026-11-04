@@ -1,8 +1,10 @@
 # Implementation plan
 
-Build the source-collection bridge first. UniFi Access is the initial source.
-Destination connectors and destination-specific business behavior are separate
-future work; the current bridge must not depend on a destination system.
+Build a bridge from UniFi Access to attendance systems. Prepare source collection
+and a destination-neutral event boundary first, keeping UniFi API behavior in the
+source adapter. Attendance-system connectors, vendor choices, and destination
+business behavior are separate future work; the shared contract must not depend
+on a particular attendance system.
 
 ## 1. Read-only source spike
 
@@ -54,6 +56,9 @@ Keep source normalization separate from consumer decisions. Do not embed
 destination field names, destination identities, record schemas, calendar
 representations, business activities, or attendance calculations. Define data
 minimization, compatibility, and versioning before making the contract public.
+Keep product-specific API fields and classification rules at the source adapter
+boundary; carry source kind and opaque codes in the contract without selecting a
+destination vendor.
 Attendance eligibility is a consumer policy, not a bridge classification. Remote,
 exit-button, and scheduled events are optional source-coverage cases, not required
 bridge acceptance scenarios. Retain their source meaning when encountered; do not

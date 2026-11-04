@@ -1,8 +1,10 @@
 # Durable bridge collection
 
 The `poll` command performs one bounded historical collection step into an
-explicitly selected local SQLite file. It is opt-in and uses the existing
-read-only UniFi log reader. The default diagnostic command remains memory-only.
+explicitly selected local SQLite file. Storage uses the neutral event contract
+and has no destination-vendor dependency. The current polling command is wired
+to the read-only UniFi Access source adapter; the examples below are specific to
+that adapter. The default diagnostic command remains memory-only.
 No background service, schedule, destination writer, or production deployment is
 created. Runtime dependencies remain Python 3.11+ standard library, including
 SQLite. Durable mode requires POSIX file locking and a local filesystem; testing

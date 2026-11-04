@@ -1,6 +1,9 @@
 # Bridge event contract v1
 
-`attendance_bridge.events.BridgeEvent` is a destination-independent record.
+`attendance_bridge.events.BridgeEvent` is the destination-independent record used
+to bridge UniFi Access events to future attendance-system connectors. It does
+not select an attendance-system vendor: `source.kind` identifies the source
+adapter and source codes remain opaque outside that adapter.
 `schema_version: 1` identifies its serialized format. Source normalization lives
 in an adapter; the contract contains no destination model, user mapping,
 attendance eligibility, business activity, duration, or worked-time calculation.
@@ -12,7 +15,9 @@ is not evidence of physical passage or attendance.
 
 ## Shape
 
-This example is entirely synthetic:
+This example is entirely synthetic and illustrates the current UniFi Access
+adapter. Its source kind and API codes identify that adapter, not a dependency
+on a destination product:
 
 ```json
 {
@@ -98,7 +103,7 @@ or consumer subscription interface in this milestone.
 
 ## Validation
 
-The full synthetic suite passes 83 tests, including contract shape/version
+The full synthetic suite passes 107 tests, including contract shape/version
 validation, reference minimization, unknown values, precision, and storage/CLI
 integration. A live in-memory check on the previously tested console round-tripped
 all 79 records through v1 identically, preserving 67 actor references, 79 door

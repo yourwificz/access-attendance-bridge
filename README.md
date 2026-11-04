@@ -1,7 +1,10 @@
 # Access Attendance Bridge
 
-Collect and normalize UniFi Access events through an external modular bridge.
-Destination connectors will be separate future work.
+Bridge UniFi Access events to attendance systems through modular connectors.
+Here, Access refers to UniFi Access and its physical access-control events, such
+as door unlock attempts and visitor calls. The shared event contract stays
+independent of attendance-system vendors; each future connector will define its
+own mapping and delivery behavior. An access event is not proof of attendance.
 
 **Status:** read-only source reader, versioned neutral event contract, and opt-in
 SQLite collection with atomic checkpoints, overlap/reconciliation, health status,
@@ -10,7 +13,7 @@ UniFi OS 5.1.33 / Access 4.3.24 using an operator-authorized TLS exception.
 Persistence is tested with synthetic data only; no production service is deployed.
 No destination connector is implemented.
 
-## Read-only diagnostic
+## UniFi Access read-only diagnostic
 
 Python 3.11+, standard library only. Supply `UNIFI_ACCESS_TOKEN` securely and run
 `python3 -m attendance_bridge --help`. The command requires an explicit HTTPS

@@ -112,6 +112,9 @@ except StoreError as exc:
     def test_insecure_paths_and_foreign_schema_are_rejected(self):
         public = Path(self.tmp.name)/"public"
         public.mkdir(mode=0o755)
+        # mkdir's mode is filtered by the caller's umask. This fixture must be
+        # public even under 077 so it exercises the directory rejection path.
+        public.chmod(0o755)
         with self.assertRaisesRegex(StoreError, "^insecure_state_directory$"):
             EventStore(public/"state.sqlite")
         self.path.write_text("not a database")
@@ -251,6 +254,7 @@ with EventStore(sys.argv[1]) as store:
         link.symlink_to(Path(self.tmp.name)/"missing.sqlite")
         public = Path(self.tmp.name)/"public"
         public.mkdir(mode=0o755)
+        public.chmod(0o755)
         with self.initialized() as store:
             for path in (target, link, self.path):
                 with self.subTest(path=path), self.assertRaisesRegex(StoreError, "^backup_already_exists$"):
