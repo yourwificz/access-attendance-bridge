@@ -1,10 +1,14 @@
-# Access Attendance Bridge
+# UniFi Access Attendance Collector
 
-Bridge UniFi Access events to attendance systems through modular connectors.
-Here, Access refers to UniFi Access and its physical access-control events, such
-as door unlock attempts and visitor calls. The shared event contract stays
+Collects UniFi Access events relevant to attendance tracking for future
+attendance-system integrations.
+
+The collector reads the `door_openings` history topic, preserving reported access,
+unsuccessful attempts, visitor calls, and unknown records for context. It does
+not yet apply attendance-eligibility rules. The shared event contract stays
 independent of attendance-system vendors; each future connector will define its
-own mapping and delivery behavior. An access event is not proof of attendance.
+own selection, mapping, and delivery behavior. An access event is not proof of
+attendance.
 
 **Status:** read-only source reader, versioned neutral event contract, and opt-in
 SQLite collection with atomic checkpoints, overlap/reconciliation, health status,
@@ -28,9 +32,9 @@ processes one bounded step; it does not install a background service. Future
 consumers can use the [neutral event contract v1](docs/event-contract.md).
 
 Run synthetic tests with `python3 -m unittest discover -v` (OpenSSL and local
-loopback sockets required). The current bridge reads source logs only.
+loopback sockets required). The collector reads source logs only.
 
-## Remaining bridge acceptance
+## Remaining collector acceptance
 
 Verify trusted TLS, log-view-only token scope, actual source-history coverage,
 and real delayed-event behavior. Define production retention and deployment
@@ -39,7 +43,7 @@ delivery are not configured.
 See [acceptance evidence and pending checks](docs/validation-status.md).
 
 An unlock is not proof of physical passage. Unknown direction stays unknown.
-The bridge does not calculate attendance or working time, synchronize identities,
+The collector does not calculate attendance or working time, synchronize identities,
 or implement destination-specific models, mappings, or writes.
 
 ## Implementation
@@ -47,7 +51,7 @@ or implement destination-specific models, mappings, or writes.
 Start with [the implementation plan](docs/implementation-plan.md) and [the library assessment](docs/library-assessment.md). Coding agents must follow [AGENTS.md](AGENTS.md).
 
 Source access remains read-only. No credentials or live personal data belong in
-this repository. Future connectors will consume the bridge's event contract and
+this repository. Future connectors will consume the collector's event contract and
 define their own destination behavior and acceptance checks.
 
 ## License

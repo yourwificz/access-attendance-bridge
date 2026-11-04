@@ -1,6 +1,6 @@
-# Bridge acceptance status
+# Collector acceptance status
 
-Validation snapshot: 2026-11-04. The implemented bridge collects UniFi Access
+Validation snapshot: 2026-11-04. UniFi Access Attendance Collector collects source
 history, normalizes events, and stores batches with atomic checkpoints. It has
 no destination connector or attendance-selection policy. Local synthetic
 acceptance is complete for the scenarios below; production acceptance remains
@@ -89,4 +89,4 @@ been installed by the current implementation.
 
 Destination mappings, writes, provisioning, access policy changes, door controls,
 attendance calculations, and connector delivery guarantees remain outside this
-bridge milestone.
+collector milestone.

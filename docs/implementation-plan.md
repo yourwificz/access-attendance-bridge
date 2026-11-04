@@ -1,10 +1,11 @@
 # Implementation plan
 
-Build a bridge from UniFi Access to attendance systems. Prepare source collection
-and a destination-neutral event boundary first, keeping UniFi API behavior in the
-source adapter. Attendance-system connectors, vendor choices, and destination
-business behavior are separate future work; the shared contract must not depend
-on a particular attendance system.
+Build UniFi Access Attendance Collector to collect and normalize UniFi Access
+events relevant to attendance tracking. Prepare source collection and a
+destination-neutral event boundary first, keeping UniFi API behavior in the
+source adapter. Future attendance-system connectors will complete the bridge to
+destinations. Their vendor choices and business behavior are separate future
+work; the shared contract must not depend on a particular attendance system.
 
 ## 1. Read-only source spike
 
@@ -59,9 +60,9 @@ minimization, compatibility, and versioning before making the contract public.
 Keep product-specific API fields and classification rules at the source adapter
 boundary; carry source kind and opaque codes in the contract without selecting a
 destination vendor.
-Attendance eligibility is a consumer policy, not a bridge classification. Remote,
+Attendance eligibility is a consumer policy, not a collector classification. Remote,
 exit-button, and scheduled events are optional source-coverage cases, not required
-bridge acceptance scenarios. Retain their source meaning when encountered; do not
+collector acceptance scenarios. Retain their source meaning when encountered; do not
 turn an unlock method into evidence of attendance.
 
 Acceptance: synthetic contract examples preserve source identity and timestamps,
@@ -118,10 +119,10 @@ guarantees from source documentation or a successful bounded query alone.
 
 ## Deferred work
 
-Destination connectors will consume the bridge event contract later. Each will
+Destination connectors will consume the collector's event contract later. Each will
 define its own mapping, permissions, delivery behavior, reconciliation, and
 acceptance checks. No destination implementation is part of this plan.
 
 Identity provisioning, access policy changes, door controls, attendance/work-time
 calculations, payroll, absence rules, and webhook-only collection remain outside
-the bridge's scope.
+the collector's scope.

@@ -1,7 +1,7 @@
-# Bridge event contract v1
+# Collector event contract v1
 
-`attendance_bridge.events.BridgeEvent` is the destination-independent record used
-to bridge UniFi Access events to future attendance-system connectors. It does
+`attendance_bridge.events.BridgeEvent` is the collector's destination-independent
+record for future attendance-system connectors. It does
 not select an attendance-system vendor: `source.kind` identifies the source
 adapter and source codes remain opaque outside that adapter.
 `schema_version: 1` identifies its serialized format. Source normalization lives
@@ -48,7 +48,7 @@ on a destination product:
 ```
 
 The event key is `(source.kind, source.instance, source.event_id)`. The instance
-must consistently identify one source installation; the bridge does not discover
+must consistently identify one source installation; the collector does not discover
 or synchronize console identities. A repeated person/time is not an event key.
 
 `occurred_at` retains the source's canonical timestamp; `published_at` preserves
@@ -74,7 +74,7 @@ The current UniFi adapter always preserves unknown direction. An actor reference
 is an opaque source ID, not a matched consumer identity. Names, email addresses,
 display labels, credentials, and full source payloads are omitted. References are
 deduplicated, deterministically ordered, and limited to 100 per record. Missing
-references are allowed; identity resolution is outside the bridge. The live
+references are allowed; identity resolution is outside the collector. The live
 console represented 12 of 79 actor IDs as empty strings. The UniFi adapter treats
 empty optional reference IDs as absent, while invalid reference types, whitespace
 IDs, and malformed stable event IDs still fail visibly.

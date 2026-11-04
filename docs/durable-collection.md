@@ -1,4 +1,4 @@
-# Durable bridge collection
+# Durable attendance collection
 
 The `poll` command performs one bounded historical collection step into an
 explicitly selected local SQLite file. Storage uses the neutral event contract
@@ -221,7 +221,7 @@ To restore:
 A snapshot can predate retention or source-deletion actions. Restoring it can
 reintroduce deleted records and source registrations; reapply applicable deletions
 before resuming and remove obsolete backup copies. Data no longer retained by
-the source and absent from the snapshot cannot be recovered by the bridge.
+the source and absent from the snapshot cannot be recovered by the collector.
 No automated in-place restore or source-history reset is provided.
 
 ## Retention and deletion policy
@@ -259,7 +259,7 @@ python3 -m attendance_bridge forget-source \
 
 Another poll would require an explicit initial start and could recollect history;
 remove its deployment configuration as part of deletion. Apply equivalent deletion
-to backups and snapshots. To decommission the whole bridge, stop its processes,
+to backups and snapshots. To decommission the collector, stop its processes,
 remove its private state directory and backups, and separately revoke its token.
 No command here changes the source console.
 

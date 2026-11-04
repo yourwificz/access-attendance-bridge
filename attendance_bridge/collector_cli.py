@@ -1,4 +1,4 @@
-"""Explicit local state commands; stdout is always redacted aggregates."""
+"""UniFi Access Attendance Collector: local state commands and aggregate diagnostics."""
 
 import argparse
 from datetime import datetime, timezone

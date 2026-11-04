@@ -1,1 +1,1 @@
-"""Source collection and neutral events; no destination or attendance policy."""
+"""UniFi Access Attendance Collector: source collection and neutral events."""

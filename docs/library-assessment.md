@@ -34,7 +34,7 @@ and lifecycle requirements unrelated to a log-only probe. Its generic page
 walker also treats absent pagination or an empty page as completion and accepts
 changing totals. That does not meet this spike's strict partial-read diagnostics
 without an additional page-validation layer. Reconsider this candidate when the
-bridge needs a broader client or a standalone public log transport becomes
+collector needs a broader client or a standalone public log transport becomes
 available; do not import its private source paths.
 
 ## realworldtech/aiounifiaccess

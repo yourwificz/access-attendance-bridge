@@ -234,5 +234,5 @@ pending. Destination connectors and their acceptance checks are separate future
 work. No hardware compatibility or delivery guarantee is claimed.
 
 Remote, exit-button, and scheduled unlock scenarios are optional source-coverage
-checks and do not block bridge acceptance. They must not be interpreted as
-attendance evidence; the bridge does not implement attendance-selection policy.
+checks and do not block collector acceptance. They must not be interpreted as
+attendance evidence; the collector does not implement attendance-selection policy.

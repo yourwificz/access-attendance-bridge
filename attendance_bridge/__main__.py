@@ -1,4 +1,4 @@
-"""Print aggregate diagnostics only, including on partial failure."""
+"""UniFi Access Attendance Collector: print aggregate diagnostics only."""
 
 import argparse
 import json
