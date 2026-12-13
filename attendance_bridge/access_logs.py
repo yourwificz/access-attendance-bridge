@@ -79,7 +79,7 @@ class NoRedirect(request.HTTPRedirectHandler):
 class AccessLogReader:
     """Only POST /api/v1/developer/system/logs (a read-only search)."""
 
-    def __init__(self, base_url, token, *, ca_file=None, timeout=30):
+    def __init__(self, base_url, token, *, ca_file=None, timeout=30, insecure=False):
         try:
             url = parse.urlsplit(base_url)
             valid = (url.scheme == "https" and url.hostname and url.port != 0
@@ -93,8 +93,15 @@ class AccessLogReader:
             raise ReadError("invalid_token")
         if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ReadError("invalid_timeout")
+        if type(insecure) is not bool or (insecure and ca_file is not None):
+            raise ReadError("invalid_tls_options")
         context = ssl.create_default_context()
-        if ca_file:
+        if insecure:
+            # An explicit per-reader override; never fall back after TLS errors
+            # and never change Python's global HTTPS defaults.
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        elif ca_file:
             context.load_verify_locations(cafile=ca_file)
         # Default ProxyHandler honors inherited proxy configuration and CA trust.
         self._opener = request.build_opener(request.HTTPSHandler(context=context), NoRedirect())

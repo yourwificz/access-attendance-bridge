@@ -22,7 +22,13 @@ No destination connector is implemented.
 Python 3.11+, standard library only. Supply `UNIFI_ACCESS_TOKEN` securely and run
 `python3 -m attendance_bridge --help`. The command requires an explicit HTTPS
 origin, console scope, and start/end window; it validates every page and prints
-aggregate diagnostics. It verifies TLS and fails visibly on partial retrieval.
+aggregate diagnostics. It verifies TLS by default and fails visibly on partial
+retrieval. Prefer `--ca-file` for a verified self-signed console certificate or
+its issuing CA. Both the diagnostic and `poll` commands also accept an explicit
+`--insecure` option to disable certificate and hostname verification for that
+invocation; it cannot be combined with `--ca-file`. Insecure mode permits server
+impersonation that can expose the token and events, and is marked in stderr and
+JSON diagnostics.
 See [usage and remaining live checks](docs/read-only-spike.md) and the
 [client decision](docs/library-assessment.md).
 

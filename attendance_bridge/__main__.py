@@ -6,6 +6,7 @@ import os
 import sys
 
 from .access_logs import AccessLogReader, CollectionError, ReadError, Window, collect, parse_time
+from .cli_tls import add_tls_arguments, tls_diagnostics
 
 
 def main(argv=None):
@@ -20,26 +21,31 @@ def main(argv=None):
     parser.add_argument("--console-id", required=True, help="Stable configured source scope (never printed)")
     parser.add_argument("--start", required=True, help="ISO 8601 with offset, whole seconds")
     parser.add_argument("--end", required=True, help="ISO 8601 with offset, whole seconds; inclusive")
-    parser.add_argument("--ca-file", help="Additional trusted PEM CA file")
+    add_tls_arguments(parser)
     parser.add_argument("--page-size", type=int, default=100)
     parser.add_argument("--max-pages", type=int, default=1000)
     parser.add_argument("--max-records", type=int, default=100000)
     parser.add_argument("--timeout", type=float, default=30)
     args = parser.parse_args(argv)
+    tls_info = tls_diagnostics(args.insecure)
+
+    def report(result):
+        print(json.dumps({**result, **tls_info}, sort_keys=True))
+
     try:
         window = Window(parse_time(args.start), parse_time(args.end))
         reader = AccessLogReader(args.base_url, os.environ.get("UNIFI_ACCESS_TOKEN", ""),
-                                 ca_file=args.ca_file, timeout=args.timeout)
+                                 ca_file=args.ca_file, timeout=args.timeout, insecure=args.insecure)
         batch = collect(reader, args.console_id, window, page_size=args.page_size,
                         max_pages=args.max_pages, max_records=args.max_records)
-        print(json.dumps(batch.summary, sort_keys=True))
+        report(batch.summary)
         return 0
     except CollectionError as exc:
-        print(json.dumps(exc.summary, sort_keys=True))
+        report(exc.summary)
     except ReadError as exc:
-        print(json.dumps({"complete": False, "error": exc.code}))
+        report({"complete": False, "error": exc.code})
     except (OSError, ValueError):
-        print(json.dumps({"complete": False, "error": "local_configuration_error"}))
+        report({"complete": False, "error": "local_configuration_error"})
     return 1
 
 

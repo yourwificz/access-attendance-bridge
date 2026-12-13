@@ -41,10 +41,18 @@ redaction, pagination bounds, contract validation, transactional recovery, and
 backup/retention paths. This code review does not replace live deployment or
 credential-scope checks.
 
+The explicit TLS-option update passed **121 tests** under both permission masks
+on Python 3.12.14 / SQLite 3.53.1 with resource warnings treated as errors.
+Generated local certificates verify that untrusted and hostname-mismatched
+certificates fail by default and succeed only with explicit insecure mode;
+redirects remain blocked. CLI subprocesses exercise warnings, redacted mode
+markers, partial failures, and a fresh polling process that resumes normal
+verification after an insecure run. No live console was contacted for this update.
+
 | Acceptance area | Verified behavior | Evidence |
 | --- | --- | --- |
 | Bounded collection | Every reported page must validate; changing totals, repeated pages, limits, malformed records, and partial retrieval fail visibly | [Source tests](../tests/test_access_logs.py) |
-| HTTP/TLS | Trusted local CA succeeds; untrusted TLS and redirects fail; response size is bounded; declared-length truncation fails even with valid JSON | [HTTPS and transport tests](../tests/test_access_logs.py) |
+| HTTP/TLS | Trusted local CA succeeds; untrusted/mismatched certificates fail by default and require explicit insecure mode; redirects remain blocked; bounded and truncated-response checks stay active | [HTTPS and transport tests](../tests/test_access_logs.py) |
 | Neutral contract | Console-scoped identity, both UTC source instants and precision survive; unnecessary display names are dropped; unknowns stay unknown | [Contract tests](../tests/test_events.py) |
 | Batch atomicity | Page, normalization, or persistence failure cannot commit partial events or advance the checkpoint | [Collector tests](../tests/test_collector.py), [storage tests](../tests/test_store.py) |
 | Restart recovery | Committed state survives close/reopen; actual process exits before and after commit leave the expected records and checkpoint | [Storage tests](../tests/test_store.py) |
@@ -75,7 +83,9 @@ least-privilege token assignment were not verified.
 Those earlier observations are not live acceptance of the current working tree
 or persistent collector. No new live query, persistent pilot, or production
 deployment was performed for this validation snapshot. The repository reader
-continues to verify TLS and has no insecure option.
+continues to verify TLS by default. Its current explicit `--insecure` option can
+disable certificate and hostname checks for a requested invocation; it does not
+verify source identity or change the limits of those earlier live observations.
 
 ## Remaining pilot and deployment checks
 

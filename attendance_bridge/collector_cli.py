@@ -8,6 +8,7 @@ import sqlite3
 import stat
 
 from .access_logs import AccessLogReader, parse_time
+from .cli_tls import add_tls_arguments, tls_diagnostics
 from .collector import PollOptions, poll_once
 from .errors import BridgeError
 from .store import EventStore
@@ -83,7 +84,7 @@ def main(argv):
         if command == "poll":
             item.add_argument("--base-url", required=True)
             item.add_argument("--token-file", help="Owner-only token file; otherwise use UNIFI_ACCESS_TOKEN")
-            item.add_argument("--ca-file")
+            add_tls_arguments(item)
             item.add_argument("--timeout", type=float, default=30)
             item.add_argument("--start", help="Required on first run; whole-second ISO 8601 with offset")
             item.add_argument("--history-start", help="Independently verified earliest available source history; not inferred")
@@ -102,6 +103,11 @@ def main(argv):
         elif command == "backup":
             item.add_argument("--output-file", required=True, help="New snapshot file in an owner-only local directory")
     args = parser.parse_args(argv)
+    tls_info = tls_diagnostics(args.command == "poll" and args.insecure)
+
+    def report(result):
+        print(json.dumps({**result, **tls_info}, sort_keys=True))
+
     try:
         now = now_utc()
         reader = None
@@ -113,10 +119,10 @@ def main(argv):
             history_floor = parse_time(args.history_start) if args.history_start else None
             try:
                 reader = AccessLogReader(args.base_url, load_token(args.token_file),
-                                         ca_file=args.ca_file, timeout=args.timeout)
+                                         ca_file=args.ca_file, timeout=args.timeout, insecure=args.insecure)
             except (BridgeError, OSError, ValueError) as exc:
                 error = exc if isinstance(exc, BridgeError) else BridgeError("source_setup_failed")
-                print(json.dumps(setup_failure(args, error, now), sort_keys=True))
+                report(setup_failure(args, error, now))
                 return 1
         with EventStore(args.state_file, create=args.command == "poll") as store:
             if args.command == "poll":
@@ -125,12 +131,12 @@ def main(argv):
                                        history_floor=history_floor, options=options)
                 except BridgeError as exc:
                     result = failure_result(exc, store, args.console_id, now)
-                    print(json.dumps(result, sort_keys=True))
+                    report(result)
                     return 1
             elif args.command == "status":
                 result = store.health("unifi_access", args.console_id, now,
                                       stale_seconds=args.stale_seconds, buffer_limit=args.buffer_limit)
-                print(json.dumps(result, sort_keys=True))
+                report(result)
                 return 2 if result["alerts"] else 0
             elif args.command == "prune":
                 result = {"complete": True, "deleted_events": store.prune(parse_time(args.before), now)}
@@ -139,11 +145,11 @@ def main(argv):
                 result = {"complete": True}
             else:
                 result = {"complete": True, "deleted_events": store.forget_source("unifi_access", args.console_id)}
-        print(json.dumps(result, sort_keys=True))
+        report(result)
         return 1 if "health_error" in result else 0
     except BridgeError as exc:
         result = {"complete": False, "error": exc.code}
     except (OSError, ValueError, sqlite3.Error):
         result = {"complete": False, "error": "local_state_error"}
-    print(json.dumps(result, sort_keys=True))
+    report(result)
     return 1

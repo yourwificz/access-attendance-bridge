@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -371,6 +371,17 @@ class TransportTests(unittest.TestCase):
             with self.assertRaises(ReadError):
                 AccessLogReader("https://console.example", "token", timeout=timeout)
 
+    def test_insecure_requires_explicit_boolean_and_conflicts_with_ca_file(self):
+        for insecure in (None, 0, 1, "false", "true"):
+            with self.subTest(insecure=insecure):
+                with self.assertRaisesRegex(ReadError, "^invalid_tls_options$"):
+                    AccessLogReader("https://console.example", "token", insecure=insecure)
+        with self.assertRaisesRegex(ReadError, "^invalid_tls_options$"):
+            AccessLogReader("https://console.example", "token", insecure=True,
+                            ca_file="DO_NOT_OPEN_CA.pem")
+        with self.assertRaisesRegex(ReadError, "^invalid_base_url$"):
+            AccessLogReader("http://console.example", "token", insecure=True)
+
     def test_response_length_validation_and_early_size_limit(self):
         reader = AccessLogReader("https://console.example", "synthetic-token")
         raw = json.dumps(page([])).encode()
@@ -422,6 +433,49 @@ class CliTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True), redirect_stdout(StringIO()) as output:
             self.assertEqual(main(self.args), 1)
         self.assertEqual(json.loads(output.getvalue())["error"], "invalid_token")
+
+    def test_insecure_warning_and_diagnostics_on_success_or_partial_failure(self):
+        readers = (
+            FakeReader(page([hit()], size=100)),
+            FakeReader(page([hit("a"), hit("b")], total=3), ReadError("transport_error")),
+        )
+        for reader, extra, expected in ((readers[0], [], 0), (readers[1], ["--page-size", "2"], 1)):
+            with self.subTest(exit_code=expected):
+                output, errors = StringIO(), StringIO()
+                with (patch("attendance_bridge.__main__.AccessLogReader", return_value=reader) as constructor,
+                      redirect_stdout(output), redirect_stderr(errors)):
+                    status = main(self.args + extra + ["--insecure"])
+                summary = json.loads(output.getvalue())
+                self.assertEqual(status, expected)
+                self.assertEqual(summary["tls_verification"], "disabled")
+                self.assertEqual(constructor.call_args.kwargs["insecure"], True)
+                self.assertEqual(errors.getvalue().count("WARNING:"), 1)
+                self.assertIn("--insecure", errors.getvalue())
+                self.assertIn("verification", errors.getvalue())
+                self.assertNotIn("DO_NOT_PRINT", output.getvalue() + errors.getvalue())
+                self.assertNotIn("console.example", output.getvalue() + errors.getvalue())
+
+    def test_insecure_setup_failure_is_redacted_and_marked(self):
+        output, errors = StringIO(), StringIO()
+        with (patch.dict(os.environ, {}, clear=True), redirect_stdout(output), redirect_stderr(errors)):
+            status = main(self.args + ["--insecure"])
+        self.assertEqual(status, 1)
+        self.assertEqual(json.loads(output.getvalue()), {
+            "complete": False, "error": "invalid_token", "tls_verification": "disabled",
+        })
+        self.assertIn("--insecure", errors.getvalue())
+        self.assertNotIn("DO_NOT_PRINT", output.getvalue() + errors.getvalue())
+
+    def test_ca_file_and_insecure_conflict_before_reader_creation(self):
+        output, errors = StringIO(), StringIO()
+        with (patch("attendance_bridge.__main__.AccessLogReader") as constructor,
+              redirect_stdout(output), redirect_stderr(errors)):
+            with self.assertRaises(SystemExit) as caught:
+                main(self.args + ["--insecure", "--ca-file", "unused.pem"])
+        self.assertEqual(caught.exception.code, 2)
+        constructor.assert_not_called()
+        self.assertEqual(output.getvalue(), "")
+        self.assertNotIn("WARNING:", errors.getvalue())
 
 
 class HttpsIntegrationTests(unittest.TestCase):
@@ -497,6 +551,32 @@ class HttpsIntegrationTests(unittest.TestCase):
             AccessLogReader(self.url, "synthetic-token").fetch_page(WINDOW, 1, 2)
         self.assertEqual(self.requests, [])
 
+    def test_insecure_accepts_untrusted_certificate_without_changing_default(self):
+        batch = collect(AccessLogReader(self.url, "synthetic-token", insecure=True),
+                        "synthetic-console", WINDOW, page_size=2)
+        self.assertEqual(len(batch.events), 3)
+        self.assertEqual(len(self.requests), 2)
+        # The exception is local to this reader, not a global SSL change.
+        with self.assertRaisesRegex(ReadError, "^transport_error$"):
+            AccessLogReader(self.url, "synthetic-token").fetch_page(WINDOW, 1, 2)
+        self.assertEqual(len(self.requests), 2)
+
+    def test_hostname_mismatch_is_rejected_unless_explicitly_insecure(self):
+        ip_url = self.url.replace("localhost", "127.0.0.1")
+        # The generated certificate trusts localhost only, not this IP address.
+        with self.assertRaisesRegex(ReadError, "^transport_error$"):
+            AccessLogReader(ip_url, "synthetic-token", ca_file=self.cert).fetch_page(WINDOW, 1, 2)
+        self.assertEqual(self.requests, [])
+        result = AccessLogReader(ip_url, "synthetic-token", insecure=True).fetch_page(WINDOW, 1, 2)
+        self.assertEqual(len(result["data"]["hits"]), 2)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_insecure_mode_still_rejects_redirects(self):
+        type(self).redirect = True
+        with self.assertRaisesRegex(ReadError, "^http_error$"):
+            AccessLogReader(self.url, "synthetic-token", insecure=True).fetch_page(WINDOW, 1, 2)
+        self.assertEqual(len(self.requests), 1)
+
     def test_truncated_later_page_preserves_checkpoint_and_replays(self):
         from attendance_bridge.collector import PollOptions, poll_once
         from attendance_bridge.store import EventStore
@@ -539,6 +619,26 @@ class HttpsIntegrationTests(unittest.TestCase):
         self.assertNotIn("DO_NOT_PRINT", result.stdout + result.stderr)
         self.assertNotIn("synthetic-token", result.stdout + result.stderr)
 
+    def test_insecure_cli_against_untrusted_https_endpoint_and_partial_failure(self):
+        args = [os.sys.executable, "-m", "attendance_bridge", "--base-url", self.url,
+                "--console-id", "DO_NOT_PRINT_CONSOLE", "--start", START, "--end", END,
+                "--page-size", "2", "--insecure"]
+        for truncated_page, expected in ((None, 0), (2, 1)):
+            with self.subTest(truncated_page=truncated_page):
+                type(self).truncated_page = truncated_page
+                result = subprocess.run(args, env={**os.environ, "UNIFI_ACCESS_TOKEN": "synthetic-token"},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                summary = json.loads(result.stdout)
+                self.assertEqual(summary["tls_verification"], "disabled")
+                self.assertEqual(summary["complete"], expected == 0)
+                if expected:
+                    self.assertEqual(summary["error"], "transport_error")
+                    self.assertEqual(summary["failed_page"], 2)
+                self.assertEqual(result.stderr.count("WARNING:"), 1)
+                for marker in ("DO_NOT_PRINT", "synthetic-token", self.url):
+                    self.assertNotIn(marker, result.stdout + result.stderr)
+
     def test_durable_cli_https_and_restart_with_private_token_file(self):
         from attendance_bridge.store import EventStore
         with tempfile.TemporaryDirectory() as folder:
@@ -563,6 +663,36 @@ class HttpsIntegrationTests(unittest.TestCase):
                 self.assertEqual(len(store.records("unifi_access","DO_NOT_PRINT_CONSOLE")),3)
                 self.assertEqual(store.source("unifi_access","DO_NOT_PRINT_CONSOLE")["checkpoint_utc"],
                                  "2026-10-25T06:00:00.000Z")
+
+    def test_durable_cli_insecure_opt_in_is_not_persisted(self):
+        from attendance_bridge.store import EventStore
+        with tempfile.TemporaryDirectory() as folder:
+            state = str(Path(folder)/"state.sqlite")
+            args = [os.sys.executable, "-m", "attendance_bridge", "poll",
+                    "--state-file", state, "--base-url", self.url, "--console-id", "DO_NOT_PRINT_CONSOLE",
+                    "--page-size", "2", "--window-seconds", "10800"]
+            environment = {**os.environ, "UNIFI_ACCESS_TOKEN": "synthetic-token"}
+            first = subprocess.run(args + ["--start", START, "--insecure"],
+                                   env=environment, capture_output=True, text=True, timeout=10)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            summary = json.loads(first.stdout)
+            self.assertEqual(summary["inserted_events"], 3)
+            self.assertEqual(summary["tls_verification"], "disabled")
+            self.assertEqual(first.stderr.count("WARNING:"), 1)
+            # A fresh process must opt in again; state stores no TLS exception.
+            normal = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=10)
+            self.assertEqual(normal.returncode, 1)
+            failed = json.loads(normal.stdout)
+            self.assertEqual(failed["error"], "transport_error")
+            self.assertNotIn("tls_verification", failed)
+            self.assertEqual(normal.stderr, "")
+            with EventStore(state, create=False) as store:
+                self.assertEqual(len(store.records("unifi_access", "DO_NOT_PRINT_CONSOLE")), 3)
+                self.assertEqual(store.source("unifi_access", "DO_NOT_PRINT_CONSOLE")["checkpoint_utc"],
+                                 "2026-10-25T03:00:00.000Z")
+            for result in (first, normal):
+                for marker in ("DO_NOT_PRINT", "synthetic-token", self.url):
+                    self.assertNotIn(marker, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
