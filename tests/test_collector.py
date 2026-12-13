@@ -1,5 +1,6 @@
 """Synthetic historical polling with real private SQLite state."""
 
+from dataclasses import replace
 from datetime import timedelta
 import json
 from pathlib import Path
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from attendance_bridge.access_logs import ReadError, parse_time
+from attendance_bridge.access_logs import CollectionError, ReadError, Window, parse_time
 from attendance_bridge.collector import PollOptions, poll_once
 from attendance_bridge.errors import BridgeError
 from attendance_bridge.events import read_utc
@@ -120,6 +121,52 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(len(store.records("unifi_access", INSTANCE)), 1)
             self.assertEqual(store.source("unifi_access", INSTANCE)["checkpoint_utc"], "2026-10-25T01:00:00.000Z")
             self.assertEqual(store.health("unifi_access", INSTANCE, NOW)["failure_phase"], "reconciliation")
+
+    def test_oversized_reconciliation_is_split_instead_of_blocking_progress(self):
+        reader = History(*(source_hit(name, minute) for name, minute in
+                           (("a", 15), ("b", 45), ("c", 75), ("d", 105), ("e", 135))))
+        options = replace(OPTIONS, max_records=2, max_pages=2)
+        with EventStore(self.path) as store:
+            poll_once(store, reader, INSTANCE, NOW, start=START, options=options)
+            poll_once(store, reader, INSTANCE, NOW, options=options)
+            reader.calls.clear()
+            # Two hours of history hold four records; one query may return only two.
+            result = poll_once(store, reader, INSTANCE, NOW+timedelta(minutes=1), options=options)
+            self.assertEqual(result["inserted_events"], 1)
+            self.assertEqual(len(result["queries"]), 3)
+            self.assertEqual(result["health"]["checkpoint_utc"], "2026-10-25T03:00:00.000Z")
+            windows = {window for window, _, _ in reader.calls}
+            self.assertIn(Window(START, START+timedelta(hours=2)), windows)
+            self.assertIn(Window(START, START+timedelta(hours=1)), windows)
+            self.assertIn(Window(START+timedelta(hours=1), START+timedelta(hours=2)), windows)
+            self.assertIsNotNone(store.source("unifi_access", INSTANCE)["last_reconciled_utc"])
+
+    def test_reconciliation_split_stops_at_regular_window_size(self):
+        reader = History(source_hit("a", 15), source_hit("c", 75))
+        options = replace(OPTIONS, max_records=1, max_pages=1)
+        with EventStore(self.path) as store:
+            poll_once(store, reader, INSTANCE, NOW, start=START, options=options)
+            poll_once(store, reader, INSTANCE, NOW, options=options)
+            reader.hits += [source_hit("late-1", 20), source_hit("late-2", 30)]
+            with self.assertRaises(CollectionError) as caught:
+                poll_once(store, reader, INSTANCE, NOW+timedelta(minutes=1), options=options)
+            self.assertEqual(caught.exception.code, "collection_limit")
+            self.assertTrue(all((w.end-w.start).total_seconds() >= 3600 for w, _, _ in reader.calls))
+            health = store.health("unifi_access", INSTANCE, NOW)
+            self.assertEqual(health["failure_phase"], "reconciliation")
+            self.assertEqual(health["checkpoint_utc"], "2026-10-25T02:00:00.000Z")
+
+    def test_poll_health_uses_requested_thresholds(self):
+        reader = History(source_hit("a", 15))
+        with EventStore(self.path) as store:
+            result = self.poll(store, reader, start=START, stale_seconds=100000, buffer_limit=1)
+            self.assertIn("buffer_threshold", result["health"]["alerts"])
+            self.assertNotIn("stale_checkpoint", result["health"]["alerts"])
+            reader.calls.clear()
+            for limits in ({"stale_seconds": 0}, {"buffer_limit": True}):
+                with self.subTest(limits=limits), self.assertRaisesRegex(BridgeError, "^invalid_health_limits$"):
+                    self.poll(store, reader, **limits)
+            self.assertEqual(reader.calls, [])
 
     def test_reconciliation_interval_and_overlap_do_not_duplicate(self):
         reader = History(source_hit("boundary",60))

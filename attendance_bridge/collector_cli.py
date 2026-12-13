@@ -21,12 +21,14 @@ def now_utc():
 
 def load_token(path):
     if path is None:
-        return os.environ.get("UNIFI_ACCESS_TOKEN", "")
+        # Match the token file: surrounding whitespace is never part of a valid token.
+        return os.environ.get("UNIFI_ACCESS_TOKEN", "").strip()
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_size > 32768:
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_mode & 0o077 or info.st_size > 32768):
                 raise BridgeError("insecure_credential_file")
             raw = stream.read(32769)
             if len(raw) > 32768:
@@ -36,7 +38,7 @@ def load_token(path):
         raise BridgeError("credential_file_error") from None
 
 
-def failure_result(exc, store=None, instance=None, now=None):
+def failure_result(exc, store=None, instance=None, now=None, health_limits=None):
     result = {"complete": False, "error": exc.code}
     if exc.failure_recording_error is not None:
         result["failure_recording_error"] = exc.failure_recording_error
@@ -44,14 +46,14 @@ def failure_result(exc, store=None, instance=None, now=None):
     if store is not None:
         try:
             if store.source("unifi_access", instance) is not None:
-                result["health"] = store.health("unifi_access", instance, now)
+                result["health"] = store.health("unifi_access", instance, now, **(health_limits or {}))
         except (BridgeError, OSError, sqlite3.Error) as health_error:
             result["health_error"] = (health_error.code if isinstance(health_error, BridgeError)
                                       else "local_state_error")
     return result
 
 
-def setup_failure(args, exc, now):
+def setup_failure(args, exc, now, health_limits=None):
     """Record a setup failure only in an already registered source scope."""
     result = failure_result(exc)
     result["failure_phase"] = "setup"
@@ -65,7 +67,7 @@ def setup_failure(args, exc, now):
                                                    else "local_state_error")
                     exc.failure_context = {"failure_phase": "setup", "failed_page": None,
                                            "records_before_failure": None}
-            result.update(failure_result(exc, store, args.console_id, now))
+            result.update(failure_result(exc, store, args.console_id, now, health_limits))
     except (BridgeError, OSError, sqlite3.Error) as state_error:
         if not isinstance(state_error, BridgeError) or state_error.code != "state_not_found":
             result["failure_recording_error"] = (state_error.code if isinstance(state_error, BridgeError)
@@ -95,13 +97,14 @@ def main(argv):
                 ("max-pages", 1000), ("max-records", 100000),
             ):
                 item.add_argument("--" + name, type=int, default=default)
-        elif command == "status":
-            item.add_argument("--stale-seconds", type=int, default=3600)
-            item.add_argument("--buffer-limit", type=int, default=10000)
         elif command == "prune":
             item.add_argument("--before", required=True, help="Delete all stored events first collected before this UTC instant")
         elif command == "backup":
             item.add_argument("--output-file", required=True, help="New snapshot file in an owner-only local directory")
+        if command in ("poll", "status"):
+            # Poll output includes the same health report as status, with the same thresholds.
+            item.add_argument("--stale-seconds", type=int, default=3600)
+            item.add_argument("--buffer-limit", type=int, default=10000)
     args = parser.parse_args(argv)
     tls_info = tls_diagnostics(args.command == "poll" and args.insecure)
 
@@ -112,6 +115,9 @@ def main(argv):
         now = now_utc()
         reader = None
         if args.command == "poll":
+            health_limits = {"stale_seconds": args.stale_seconds, "buffer_limit": args.buffer_limit}
+            if any(value < 1 for value in health_limits.values()):
+                raise BridgeError("invalid_health_limits")
             options = PollOptions(**{name: getattr(args, name) for name in (
                 "window_seconds", "overlap_seconds", "reconcile_seconds", "reconcile_interval_seconds",
                 "settle_seconds", "page_size", "max_pages", "max_records")})
@@ -122,15 +128,15 @@ def main(argv):
                                          ca_file=args.ca_file, timeout=args.timeout, insecure=args.insecure)
             except (BridgeError, OSError, ValueError) as exc:
                 error = exc if isinstance(exc, BridgeError) else BridgeError("source_setup_failed")
-                report(setup_failure(args, error, now))
+                report(setup_failure(args, error, now, health_limits))
                 return 1
         with EventStore(args.state_file, create=args.command == "poll") as store:
             if args.command == "poll":
                 try:
                     result = poll_once(store, reader, args.console_id, now, start=start,
-                                       history_floor=history_floor, options=options)
+                                       history_floor=history_floor, options=options, **health_limits)
                 except BridgeError as exc:
-                    result = failure_result(exc, store, args.console_id, now)
+                    result = failure_result(exc, store, args.console_id, now, health_limits)
                     report(result)
                     return 1
             elif args.command == "status":

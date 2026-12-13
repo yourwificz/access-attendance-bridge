@@ -155,7 +155,12 @@ class EventStore:
             self.connection.execute("COMMIT")
         except BaseException as exc:
             if self.connection.in_transaction:
-                self.connection.execute("ROLLBACK")
+                try:
+                    self.connection.execute("ROLLBACK")
+                except sqlite3.Error:
+                    # Report the original failure; SQLite discards an open
+                    # transaction when the connection closes or reopens.
+                    pass
             if isinstance(exc, sqlite3.Error):
                 raise StoreError("state_write_failed") from None
             raise
@@ -329,6 +334,20 @@ class EventStore:
                     os.fsync(stream.fileno())
                 # A hard link publishes atomically and fails if a target appeared.
                 os.link(snapshot, path)
+                # Persist the new directory entry before reporting success; a
+                # failed backup publishes nothing.
+                try:
+                    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(directory)
+                    finally:
+                        os.close(directory)
+                except OSError:
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+                    raise
         except FileExistsError:
             raise StoreError("backup_already_exists") from None
         except (OSError, sqlite3.Error):

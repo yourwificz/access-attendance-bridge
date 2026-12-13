@@ -73,8 +73,10 @@ the adapter cannot classify them. Human-readable source messages are not retaine
 The current UniFi adapter always preserves unknown direction. An actor reference
 is an opaque source ID, not a matched consumer identity. Names, email addresses,
 display labels, credentials, and full source payloads are omitted. References are
-deduplicated, deterministically ordered, and limited to 100 per record. Missing
-references are allowed; identity resolution is outside the collector. The live
+deduplicated, deterministically ordered, and limited to 100 per record. The UniFi
+adapter rejects a source record with more (actor plus door and reader targets) as
+`too_many_references` during collection, reporting its page, rather than truncating
+it. Missing references are allowed; identity resolution is outside the collector. The live
 console represented 12 of 79 actor IDs as empty strings. The UniFi adapter treats
 empty optional reference IDs as absent, while invalid reference types, whitespace
 IDs, and malformed stable event IDs still fail visibly.

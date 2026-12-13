@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sqlite3
+import stat
 import sys
 import tempfile
 import unittest
@@ -66,6 +67,33 @@ class StoreTests(unittest.TestCase):
                 BEGIN SELECT RAISE(ABORT,'DO_NOT_PRINT'); END""")
             with self.assertRaisesRegex(StoreError, "^state_write_failed$"):
                 store.commit_batch(KIND, INSTANCE, START, END, [record()], NOW)
+            self.assertEqual(store.records(KIND, INSTANCE), ())
+            self.assertEqual(store.source(KIND, INSTANCE)["checkpoint_utc"], "2026-10-25T00:00:00.000Z")
+
+    def test_failed_rollback_keeps_original_error(self):
+        class RollbackFails:
+            def __init__(self, connection):
+                self.connection = connection
+
+            @property
+            def in_transaction(self):
+                return self.connection.in_transaction
+
+            def execute(self, sql, *args):
+                if sql == "ROLLBACK":
+                    raise sqlite3.OperationalError("DO_NOT_PRINT")
+                return self.connection.execute(sql, *args)
+
+        with self.initialized() as store:
+            real = store.connection
+            store.connection = RollbackFails(real)
+            try:
+                with self.assertRaisesRegex(StoreError, "^checkpoint_conflict$"):
+                    store.commit_batch(KIND, INSTANCE, END, END+timedelta(hours=1), [record()], NOW)
+            finally:
+                store.connection = real
+                if real.in_transaction:
+                    real.execute("ROLLBACK")
             self.assertEqual(store.records(KIND, INSTANCE), ())
             self.assertEqual(store.source(KIND, INSTANCE)["checkpoint_utc"], "2026-10-25T00:00:00.000Z")
 
@@ -300,6 +328,31 @@ with EventStore(sys.argv[1]) as store:
             self.assertFalse(snapshot.exists())
             self.assertEqual(list(Path(self.tmp.name).glob(".bridge-backup-*")), [])
             self.assertIsNotNone(store.source(KIND, INSTANCE))
+
+    def test_backup_syncs_directory_entry_or_publishes_nothing(self):
+        snapshot = Path(self.tmp.name)/"snapshot.sqlite"
+        real_fsync = os.fsync
+        synced = []
+
+        def record_fsync(descriptor):
+            synced.append(stat.S_ISDIR(os.fstat(descriptor).st_mode))
+            real_fsync(descriptor)
+
+        def fail_directory(descriptor):
+            if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                raise OSError("DO_NOT_PRINT")
+            real_fsync(descriptor)
+
+        with self.initialized() as store:
+            with patch("attendance_bridge.store.os.fsync", side_effect=fail_directory):
+                with self.assertRaisesRegex(StoreError, "^backup_failed$"):
+                    store.backup(snapshot)
+            self.assertFalse(snapshot.exists())
+            self.assertEqual(list(Path(self.tmp.name).glob(".bridge-backup-*")), [])
+            with patch("attendance_bridge.store.os.fsync", side_effect=record_fsync):
+                store.backup(snapshot)
+        self.assertEqual(synced, [False, True])
+        self.assertEqual(snapshot.stat().st_nlink, 1)
 
     def test_backup_refuses_active_transaction(self):
         snapshot = Path(self.tmp.name)/"snapshot.sqlite"

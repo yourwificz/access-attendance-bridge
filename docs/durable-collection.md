@@ -13,8 +13,9 @@ is on Linux. Do not use a network filesystem or share the file across hosts.
 ## First run and resume
 
 Prefer a trusted HTTPS origin and CA, a stable scope for one console, and a token
-restricted to log viewing. The token file must be regular, owner-only, and at most
-32 KiB; symlinks are rejected. Alternatively use `UNIFI_ACCESS_TOKEN`. Neither the
+restricted to log viewing. The token file must be regular, owned by the running
+account, owner-only, and at most 32 KiB; symlinks are rejected. Alternatively use
+`UNIFI_ACCESS_TOKEN`. Surrounding whitespace is ignored in either source. Neither the
 token nor response bodies are printed. TLS verification is enabled by default.
 
 Example paths, origin, IDs, and dates below are placeholders:
@@ -79,8 +80,12 @@ configured beginning and any independently asserted source-history floor.
 Events delayed beyond this horizon are not guaranteed to be discovered.
 
 `--page-size`, `--max-pages`, `--max-records`, and `--timeout` retain the source
-reader's bounds. Limits apply per query; a cycle can issue a regular query and
-one reconciliation query. There are no automatic retries after source errors or
+reader's bounds. Limits apply per query. A cycle issues one regular query and,
+when due, one reconciliation query. A reconciliation range that exceeds the limits
+is split in half, repeatedly, down to `--window-seconds`; every part must finish
+before the cycle commits. A part no longer than the regular window that still
+exceeds the limits fails the cycle with `collection_limit`, as a regular query
+would. There are no automatic retries after source errors or
 rate limits. Successful earlier cycles remain committed; a failed cycle does not
 advance past its failed page.
 
@@ -134,7 +139,8 @@ IDs, or record bodies. Operational checkpoint/attempt times are included.
 
 Alert codes are `never_collected`, `collection_failure`, `stale_checkpoint`,
 `buffer_threshold`, `source_history_gap`, and `clock_regression`. `--stale-seconds` defaults to 3600;
-`--buffer-limit` defaults to 10000. Counts and buffer-threshold alerts expose
+`--buffer-limit` defaults to 10000. `poll` accepts the same two options for the
+health report in its output. Counts and buffer-threshold alerts expose
 backlog growth without claiming a consumer has delivered anything. No external
 alerting service is connected.
 
@@ -207,8 +213,9 @@ a missing final directory is created with mode 0700. The snapshot uses mode 0600
 Existing output files, directories, and symlinks are rejected without replacement.
 The command uses SQLite's backup API to include committed WAL data, converts the
 snapshot to a standalone database, checks SQLite structure and foreign keys,
-and publishes the completed file atomically. Stdout reports only completion or
-a fixed error code. Do not copy an active database file by itself: committed
+publishes the completed file atomically, and syncs the output directory before
+reporting completion. If that sync fails, the published file is removed and the
+command fails. Stdout reports only completion or a fixed error code. Do not copy an active database file by itself: committed
 records may still be in its WAL.
 
 Backup is operator-triggered; there is no automatic schedule or rotation. Store

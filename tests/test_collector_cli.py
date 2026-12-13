@@ -290,6 +290,28 @@ class DurableCliTests(unittest.TestCase):
         self.assertEqual(result["error"],"invalid_poll_options")
         self.assertFalse(other.exists())
 
+    def test_poll_health_thresholds_match_status_options(self):
+        status,result = self.invoke(self.poll_args()+["--buffer-limit","1","--stale-seconds","100000"],
+                                    reader=History(source_hit("a",15)))
+        self.assertEqual(status,0)
+        self.assertIn("buffer_threshold",result["health"]["alerts"])
+        self.assertNotIn("stale_checkpoint",result["health"]["alerts"])
+        reader = History(source_hit("b",75))
+        status,result = self.invoke(self.poll_args(first=False)+["--stale-seconds","0"],reader=reader)
+        self.assertEqual(status,1)
+        self.assertEqual(result["error"],"invalid_health_limits")
+        self.assertEqual(reader.calls,[])
+
+    def test_credential_owner_and_environment_whitespace(self):
+        token = Path(self.tmp.name)/"token"
+        token.write_text("DO_NOT_PRINT_TOKEN\n")
+        token.chmod(0o600)
+        with patch("attendance_bridge.collector_cli.os.geteuid",return_value=os.geteuid()+1):
+            with self.assertRaisesRegex(BridgeError,"^insecure_credential_file$"):
+                load_token(token)
+        with patch.dict(os.environ,{"UNIFI_ACCESS_TOKEN":"DO_NOT_PRINT_TOKEN\n"}):
+            self.assertEqual(load_token(None),"DO_NOT_PRINT_TOKEN")
+
     def test_credential_file_is_private_regular_and_never_printed(self):
         token = Path(self.tmp.name)/"token"
         token.write_text("DO_NOT_PRINT_TOKEN\n")

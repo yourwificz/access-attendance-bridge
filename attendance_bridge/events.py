@@ -12,6 +12,9 @@ import re
 from .errors import BridgeError
 
 
+MAX_REFERENCES = 100
+
+
 class ContractError(BridgeError):
     pass
 
@@ -105,7 +108,7 @@ class BridgeEvent:
             raise ContractError("invalid_contract_classification")
         if self.category != "door_unlock" and self.outcome != "unknown":
             raise ContractError("invalid_contract_classification")
-        if (not isinstance(self.references, tuple) or len(self.references) > 100
+        if (not isinstance(self.references, tuple) or len(self.references) > MAX_REFERENCES
                 or not all(isinstance(ref, Reference) for ref in self.references)
                 or len(set(self.references)) != len(self.references)):
             raise ContractError("invalid_contract_reference")
@@ -152,7 +155,7 @@ class BridgeEvent:
         times = fields(value["time"], ("occurred_at", "published_at", "collected_at", "precision_ms"))
         category = fields(value["classification"], ("category", "outcome", "direction"))
         refs = value["references"]
-        if not isinstance(refs, list) or len(refs) > 100:
+        if not isinstance(refs, list) or len(refs) > MAX_REFERENCES:
             raise ContractError("invalid_contract_reference")
         references = []
         for ref in refs:
