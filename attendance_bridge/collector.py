@@ -33,20 +33,43 @@ class PollOptions:
             raise BridgeError("invalid_poll_options")
 
 
-def _with_health(result, store, instance, now):
+def _with_health(result, store, instance, now, limits):
     """A health read must not turn a committed batch into a failed batch."""
     try:
-        result["health"] = store.health("unifi_access", instance, now)
+        result["health"] = store.health("unifi_access", instance, now, **limits)
     except (BridgeError, OSError, sqlite3.Error) as exc:
         result["health_error"] = exc.code if isinstance(exc, BridgeError) else "local_state_error"
     return result
 
 
-def poll_once(store, reader, instance, now, *, start=None, history_floor=None, options=None):
+def _collect_split(reader, instance, window, options):
+    """Collect a reconciliation range, halving it while one query exceeds the limits.
+
+    Parts never shrink below the regular window, so reconciliation is no more
+    likely than regular collection to stop progress on the per-query limits.
+    Inclusive part boundaries can repeat an event; the store deduplicates it.
+    """
+    try:
+        return [collect(reader, instance, window, page_size=options.page_size,
+                        max_pages=options.max_pages, max_records=options.max_records)]
+    except CollectionError as exc:
+        span = int((window.end - window.start).total_seconds())
+        if exc.code != "collection_limit" or span <= options.window_seconds:
+            raise
+    middle = window.start + timedelta(seconds=span // 2)
+    return (_collect_split(reader, instance, Window(window.start, middle), options)
+            + _collect_split(reader, instance, Window(middle, window.end), options))
+
+
+def poll_once(store, reader, instance, now, *, start=None, history_floor=None, options=None,
+              stale_seconds=3600, buffer_limit=10000):
     """One bounded step. Fetch all regular/reconciliation pages before one commit."""
     options = PollOptions() if options is None else options
     if not isinstance(options, PollOptions):
         raise BridgeError("invalid_poll_options")
+    if any(type(v) is not int or v < 1 for v in (stale_seconds, buffer_limit)):
+        raise BridgeError("invalid_health_limits")
+    health_limits = {"stale_seconds": stale_seconds, "buffer_limit": buffer_limit}
     now = utc(now)
     kind = "unifi_access"
     if start is not None and utc(start) > now:
@@ -71,7 +94,7 @@ def poll_once(store, reader, instance, now, *, start=None, history_floor=None, o
         cutoff = (now - timedelta(seconds=options.settle_seconds)).replace(microsecond=0)
         if checkpoint >= cutoff:
             return _with_health({"complete": True, "idle": True, "inserted_events": 0},
-                                store, instance, now)
+                                store, instance, now, health_limits)
         step = min(options.window_seconds, int((cutoff-checkpoint).total_seconds()))
         end = checkpoint + timedelta(seconds=step)
         floor = history_floor if history_floor is not None else beginning
@@ -87,17 +110,22 @@ def poll_once(store, reader, instance, now, *, start=None, history_floor=None, o
                 windows.append(Window(reconciliation_start, checkpoint))
         records, summaries = [], []
         for index, item in enumerate(windows):
-            phase = "collection" if index == 0 else "reconciliation"
-            batch = collect(reader, instance, item, page_size=options.page_size,
-                            max_pages=options.max_pages, max_records=options.max_records)
-            summaries.append(batch.summary)
+            if index == 0:
+                phase = "collection"
+                batches = [collect(reader, instance, item, page_size=options.page_size,
+                                   max_pages=options.max_pages, max_records=options.max_records)]
+            else:
+                phase = "reconciliation"
+                batches = _collect_split(reader, instance, item, options)
+            summaries.extend(batch.summary for batch in batches)
             phase = "normalization"
-            records.extend(from_access(event, now) for event in batch.events)
+            for batch in batches:
+                records.extend(from_access(event, now) for event in batch.events)
         phase = "persistence"
         inserted = store.commit_batch(kind, instance, checkpoint, end, records, now,
                                      reconciled=reconcile_due, history_floor=history_floor)
         return _with_health({"complete": True, "idle": False, "inserted_events": inserted,
-                             "queries": summaries}, store, instance, now)
+                             "queries": summaries}, store, instance, now, health_limits)
     except BridgeError as exc:
         summary = exc.summary if isinstance(exc, CollectionError) else {}
         try:

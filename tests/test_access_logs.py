@@ -20,6 +20,7 @@ from attendance_bridge.access_logs import (
     AccessLogReader, CollectionError, ReadError, Window, collect, parse_time,
 )
 from attendance_bridge.__main__ import main
+from attendance_bridge.normalization import from_access
 
 
 START = "2026-10-25T00:00:00Z"
@@ -297,6 +298,18 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(summary["records_validated"], 0)
             self.assertEqual(summary["unique_events"], 0)
 
+    def test_references_beyond_contract_limit_fail_at_collection(self):
+        data = hit("wide")
+        # One actor plus 100 doors is one reference more than contract v1 allows.
+        data["_source"]["target"] = [{"type": "door", "id": f"door-{i}"} for i in range(100)]
+        summary = self.failure([page([hit("good"), data])], "too_many_references")
+        self.assertEqual(summary["failed_page"], 1)
+        self.assertEqual(summary["records_validated"], 0)
+        data["_source"]["target"].pop()
+        batch = self.run_reader(FakeReader(page([data])))
+        record = from_access(batch.events[0], parse_time("2026-10-25T04:00:00Z"))
+        self.assertEqual(len(record.references), 100)
+
     def test_redaction_and_no_payloads_in_summary(self):
         batch = self.run_reader(FakeReader(page([hit()])))
         text = json.dumps(batch.summary)
@@ -433,6 +446,14 @@ class CliTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True), redirect_stdout(StringIO()) as output:
             self.assertEqual(main(self.args), 1)
         self.assertEqual(json.loads(output.getvalue())["error"], "invalid_token")
+
+    def test_environment_token_surrounding_whitespace_is_ignored(self):
+        with (patch.dict(os.environ, {"UNIFI_ACCESS_TOKEN": " synthetic-token\n"}),
+              patch("attendance_bridge.__main__.AccessLogReader",
+                    return_value=FakeReader(page([hit()], size=100))) as reader,
+              redirect_stdout(StringIO())):
+            self.assertEqual(main(self.args), 0)
+        self.assertEqual(reader.call_args.args[1], "synthetic-token")
 
     def test_insecure_warning_and_diagnostics_on_success_or_partial_failure(self):
         readers = (

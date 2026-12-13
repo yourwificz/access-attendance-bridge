@@ -49,6 +49,15 @@ redirects remain blocked. CLI subprocesses exercise warnings, redacted mode
 markers, partial failures, and a fresh polling process that resumes normal
 verification after an insecure run. No live console was contacted for this update.
 
+The collector review fixes passed **130 tests** under both permission masks on
+Python 3.11.18 and 3.12.3 / SQLite 3.45.1 and Python 3.13.18 / SQLite 3.53.1, with
+resource warnings treated as errors. New tests cover
+splitting an oversized reconciliation range, the window-sized lower bound of that
+split, poll health thresholds, early rejection of records with too many references,
+token file ownership and whitespace, a failed rollback that keeps the original
+error, and backup directory sync. Each new test fails against the previous code.
+No live console was contacted for this update.
+
 | Acceptance area | Verified behavior | Evidence |
 | --- | --- | --- |
 | Bounded collection | Every reported page must validate; changing totals, repeated pages, limits, malformed records, and partial retrieval fail visibly | [Source tests](../tests/test_access_logs.py) |
@@ -56,7 +65,7 @@ verification after an insecure run. No live console was contacted for this updat
 | Neutral contract | Console-scoped identity, both UTC source instants and precision survive; unnecessary display names are dropped; unknowns stay unknown | [Contract tests](../tests/test_events.py) |
 | Batch atomicity | Page, normalization, or persistence failure cannot commit partial events or advance the checkpoint | [Collector tests](../tests/test_collector.py), [storage tests](../tests/test_store.py) |
 | Restart recovery | Committed state survives close/reopen; actual process exits before and after commit leave the expected records and checkpoint | [Storage tests](../tests/test_store.py) |
-| Overlap and late records | Normal overlap and deeper reconciliation find synthetic late events; stable identities deduplicate; conflicting contents stop progress | [Collector tests](../tests/test_collector.py) |
+| Overlap and late records | Normal overlap and deeper reconciliation find synthetic late events; an oversized reconciliation range is split down to the regular window size; stable identities deduplicate; conflicting contents stop progress | [Collector tests](../tests/test_collector.py) |
 | Event visibility | Visitor calls, blocked/incomplete outcomes, anonymous records, and unsupported source types remain represented without consumer eligibility rules | [Collector tests](../tests/test_collector.py), [contract tests](../tests/test_events.py) |
 | History coverage | Operator-asserted history gaps block polling; empty queries do not establish complete history | [Collector tests](../tests/test_collector.py) |
 | Clock safety | Future starts fail; rollback after a successful or failed attempt is detected across restarts without advancing progress | [Collector tests](../tests/test_collector.py) |

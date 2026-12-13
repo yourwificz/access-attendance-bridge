@@ -34,7 +34,7 @@ def main(argv=None):
 
     try:
         window = Window(parse_time(args.start), parse_time(args.end))
-        reader = AccessLogReader(args.base_url, os.environ.get("UNIFI_ACCESS_TOKEN", ""),
+        reader = AccessLogReader(args.base_url, os.environ.get("UNIFI_ACCESS_TOKEN", "").strip(),
                                  ca_file=args.ca_file, timeout=args.timeout, insecure=args.insecure)
         batch = collect(reader, args.console_id, window, page_size=args.page_size,
                         max_pages=args.max_pages, max_records=args.max_records)

@@ -10,6 +10,7 @@ import ssl
 from urllib import error, parse, request
 
 from .errors import BridgeError
+from .events import MAX_REFERENCES
 
 
 class ReadError(BridgeError):
@@ -228,6 +229,9 @@ def _event(hit, console_id, window):
         target_ids[kind] = tuple(sorted(set(
             value for target in targets if target.get("type") == kind
             if (value := _reference(target.get("id"))) is not None)))
+    # Reject here, with the failing page, what the neutral contract cannot represent.
+    if (actor_id is not None) + len(target_ids["door"]) + len(target_ids["reader"]) > MAX_REFERENCES:
+        raise ReadError("too_many_references")
     authentication = source.get("authentication")
     method = (_optional_code({"authentication": authentication.get("credential_provider")}, "authentication")
               if isinstance(authentication, dict) else None)
