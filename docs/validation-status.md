@@ -55,7 +55,8 @@ resource warnings treated as errors. New tests cover
 splitting an oversized reconciliation range, the window-sized lower bound of that
 split, poll health thresholds, early rejection of records with too many references,
 token file ownership and whitespace, a failed rollback that keeps the original
-error, and backup directory sync. Each new test fails against the previous code.
+error, and backup directory sync. Eight of the nine new tests fail against the
+previous code; the ninth checks the lower bound of the new split.
 No live console was contacted for this update.
 
 | Acceptance area | Verified behavior | Evidence |
