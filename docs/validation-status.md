@@ -114,9 +114,12 @@ verify source identity or change the limits of those earlier live observations.
 
 The next installation step is a trusted, read-only bounded query. Persistent
 collection follows only after deployment-specific retention and access decisions
-are recorded. Use the [collection and recovery guide](durable-collection.md).
-No scheduler, service, external alert delivery, or automatic retention job has
-been installed by the current implementation.
+are recorded. Use the [collection and recovery guide](durable-collection.md) and
+the [pilot runbook](pilot-runbook.md), which lists the commands and the evidence
+to record for each pending check. No scheduler, service, external alert delivery,
+or automatic retention job has been installed by the current implementation;
+[example systemd units and job scripts](scheduled-operation.md) are provided but
+have not run on a real host.
 
 Destination mappings, writes, provisioning, access policy changes, door controls,
 attendance calculations, and connector delivery guarantees remain outside this

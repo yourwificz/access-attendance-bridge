@@ -1,0 +1,12 @@
+# Example only; see docs/scheduled-operation.md.
+[Unit]
+Description=Back up the attendance-bridge state daily
+
+[Timer]
+OnCalendar=*-*-* 02:40:00
+RandomizedDelaySec=20min
+Persistent=true
+Unit=attendance-bridge@backup.service
+
+[Install]
+WantedBy=timers.target

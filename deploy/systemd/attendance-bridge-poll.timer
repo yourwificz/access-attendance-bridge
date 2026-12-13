@@ -1,0 +1,11 @@
+# Example only; see docs/scheduled-operation.md.
+[Unit]
+Description=Poll UniFi Access history every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=1min
+Unit=attendance-bridge@poll.service
+
+[Install]
+WantedBy=timers.target
