@@ -1,0 +1,137 @@
+#!/bin/sh
+# Scheduled job wrapper for the UniFi Access Attendance Collector.
+#
+# Example only: review, adapt, and test it on the target host before relying on
+# it. See docs/scheduled-operation.md. Configuration comes from the environment,
+# normally a systemd EnvironmentFile; keep the token itself in its own file.
+#
+# Usage: attendance-bridge-job poll|backup|prune
+#
+# Exit status: 0 success; 1 collector failure; 2 health alerts reported by
+# status after a successful poll (or a collector usage error, shown on stderr);
+# 3 configuration error; 4 timed out waiting for another job.
+set -eu
+umask 077
+
+: "${BRIDGE_HOME:=/opt/attendance-bridge}"
+: "${BRIDGE_PYTHON:=python3}"
+: "${BRIDGE_STATE_FILE:=/var/lib/attendance-bridge/state/events.sqlite}"
+: "${BRIDGE_BACKUP_DIR:=/var/lib/attendance-bridge/backups}"
+: "${BRIDGE_JOB_LOCK:=/var/lib/attendance-bridge/job.lock}"
+: "${BRIDGE_LOCK_WAIT_SECONDS:=900}"
+: "${BRIDGE_MAX_CYCLES:=24}"
+: "${BRIDGE_STALE_SECONDS:=3600}"
+: "${BRIDGE_BUFFER_LIMIT:=10000}"
+
+fail_config() {
+    printf 'attendance-bridge-job: %s\n' "$1" >&2
+    exit 3
+}
+
+require() {
+    for name in "$@"; do
+        eval "value=\${$name:-}"
+        [ -n "$value" ] || fail_config "$name is not set"
+    done
+}
+
+require_count() {
+    eval "value=\${$1:-}"
+    case $value in
+        '' | *[!0-9]* | 0*) fail_config "$1 must be a positive integer" ;;
+    esac
+}
+
+bridge() {
+    (cd "$BRIDGE_HOME" && exec "$BRIDGE_PYTHON" -m attendance_bridge "$@")
+}
+
+run_poll() {
+    require BRIDGE_BASE_URL BRIDGE_CONSOLE_ID BRIDGE_TOKEN_FILE
+    require_count BRIDGE_MAX_CYCLES
+    set -- poll --state-file "$BRIDGE_STATE_FILE" --console-id "$BRIDGE_CONSOLE_ID" \
+        --base-url "$BRIDGE_BASE_URL" --token-file "$BRIDGE_TOKEN_FILE" \
+        --stale-seconds "$BRIDGE_STALE_SECONDS" --buffer-limit "$BRIDGE_BUFFER_LIMIT"
+    if [ -n "${BRIDGE_CA_FILE:-}" ]; then
+        set -- "$@" --ca-file "$BRIDGE_CA_FILE"
+    fi
+    # Needed only until the first successful run; remove it afterwards.
+    if [ -n "${BRIDGE_START:-}" ]; then
+        set -- "$@" --start "$BRIDGE_START"
+    fi
+    if [ -n "${BRIDGE_HISTORY_START:-}" ]; then
+        set -- "$@" --history-start "$BRIDGE_HISTORY_START"
+    fi
+    # Further fixed options, such as "--reconcile-seconds 86400". Values are
+    # split on whitespace, so they must not contain spaces.
+    # shellcheck disable=SC2086
+    set -- "$@" ${BRIDGE_POLL_OPTIONS:-}
+
+    # Each poll advances at most one window; repeat while catching up.
+    cycle=1
+    while :; do
+        status=0
+        output=$(bridge "$@") || status=$?
+        printf '%s\n' "$output"
+        [ "$status" -eq 0 ] || return "$status"
+        case $output in
+            *'"idle": true'*) break ;;
+        esac
+        [ "$cycle" -lt "$BRIDGE_MAX_CYCLES" ] || break
+        cycle=$((cycle + 1))
+    done
+
+    # Poll succeeds even with stale or growing state; status turns alerts into exit 2.
+    status=0
+    bridge status --state-file "$BRIDGE_STATE_FILE" --console-id "$BRIDGE_CONSOLE_ID" \
+        --stale-seconds "$BRIDGE_STALE_SECONDS" --buffer-limit "$BRIDGE_BUFFER_LIMIT" || status=$?
+    [ "$status" -eq 0 ] || return "$status"
+    if [ -n "${BRIDGE_SUCCESS_COMMAND:-}" ]; then
+        # For an external heartbeat ("dead man's switch"); receives no event data.
+        sh -c "$BRIDGE_SUCCESS_COMMAND"
+    fi
+}
+
+run_backup() {
+    require_count BRIDGE_BACKUP_KEEP_DAYS
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    bridge backup --state-file "$BRIDGE_STATE_FILE" \
+        --output-file "$BRIDGE_BACKUP_DIR/events-$stamp.sqlite"
+    # Snapshots hold the same personal references as live state: expire them too.
+    find "$BRIDGE_BACKUP_DIR" -maxdepth 1 -type f -name 'events-*.sqlite' \
+        -mmin "+$((BRIDGE_BACKUP_KEEP_DAYS * 1440))" -print -delete
+    # Temporary directories left by a killed backup; none can be active while
+    # this job holds the job lock.
+    find "$BRIDGE_BACKUP_DIR" -maxdepth 1 -type d -name '.bridge-backup-*' \
+        -mmin +1440 -print -exec rm -rf {} +
+}
+
+run_prune() {
+    require_count BRIDGE_RETENTION_DAYS
+    now=$(date -u +%s)
+    cutoff=$(date -u -d "@$((now - BRIDGE_RETENTION_DAYS * 86400))" +%Y-%m-%dT%H:%M:%SZ)
+    bridge prune --state-file "$BRIDGE_STATE_FILE" --before "$cutoff"
+}
+
+[ $# -eq 1 ] || fail_config "usage: attendance-bridge-job poll|backup|prune"
+case $1 in
+    poll | backup | prune) ;;
+    *) fail_config "unknown job: $1" ;;
+esac
+
+# Serialize all jobs on a separate lock. The collector's own per-state lock
+# rejects a second process immediately, so waiting must happen here.
+if [ "${BRIDGE_JOB_LOCKED:-}" != 1 ]; then
+    require_count BRIDGE_LOCK_WAIT_SECONDS
+    export BRIDGE_JOB_LOCKED=1
+    status=0
+    flock --wait "$BRIDGE_LOCK_WAIT_SECONDS" --conflict-exit-code 4 \
+        "$BRIDGE_JOB_LOCK" "$0" "$@" || status=$?
+    if [ "$status" -eq 4 ]; then
+        printf 'attendance-bridge-job: another job held %s for %s seconds\n' \
+            "$BRIDGE_JOB_LOCK" "$BRIDGE_LOCK_WAIT_SECONDS" >&2
+    fi
+    exit "$status"
+fi
+
+"run_$1"

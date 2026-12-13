@@ -1,0 +1,20 @@
+#!/bin/sh
+# Failure hook for the attendance-bridge systemd units (OnFailure=).
+#
+# Example only; see docs/scheduled-operation.md. It reports the failed job and
+# host, never event data. Delivery is site-specific: set BRIDGE_ALERT_COMMAND to
+# a command that reads the message on stdin. Without it, the message is logged
+# to the journal at critical priority.
+#
+# Usage: attendance-bridge-alert poll|backup|prune
+set -eu
+
+job=${1:?usage: attendance-bridge-alert JOB}
+unit="attendance-bridge@$job.service"
+message="attendance-bridge: $unit failed on $(uname -n). Inspect: journalctl -u $unit"
+
+if [ -n "${BRIDGE_ALERT_COMMAND:-}" ]; then
+    printf '%s\n' "$message" | sh -c "$BRIDGE_ALERT_COMMAND"
+else
+    printf '<2>%s\n' "$message"
+fi

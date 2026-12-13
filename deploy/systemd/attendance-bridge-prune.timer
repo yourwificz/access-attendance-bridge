@@ -1,0 +1,13 @@
+# Example only; see docs/scheduled-operation.md. Enable only after the
+# retention period is decided and BRIDGE_RETENTION_DAYS is set.
+[Unit]
+Description=Apply attendance-bridge event retention daily
+
+[Timer]
+OnCalendar=*-*-* 03:40:00
+RandomizedDelaySec=20min
+Persistent=true
+Unit=attendance-bridge@prune.service
+
+[Install]
+WantedBy=timers.target

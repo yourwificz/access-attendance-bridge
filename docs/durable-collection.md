@@ -64,7 +64,8 @@ Each run advances by at most `--window-seconds` (default 3600) and stops at the
 current UTC time minus `--settle-seconds` (default 30). It adds
 `--overlap-seconds` (default 60) before the checkpoint. A caught-up run is idle.
 Repeated invocations are needed for catch-up and ongoing polling; scheduling is
-a deployment concern that has not been configured.
+a deployment concern that has not been configured. Untested
+[systemd examples](scheduled-operation.md) show one way to do it.
 Configured time intervals are bounded to 315360000 seconds (ten 365-day years) to
 reject nonsensical or overflowing arithmetic. A collection clock earlier than
 the last successful cycle or recorded failed attempt stops progress visibly

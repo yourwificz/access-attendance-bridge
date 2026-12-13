@@ -1,0 +1,35 @@
+# Example only; see docs/scheduled-operation.md. Instances: poll, backup, prune.
+[Unit]
+Description=UniFi Access Attendance Collector job: %i
+Documentation=file:///opt/attendance-bridge/docs/scheduled-operation.md
+Wants=network-online.target
+After=network-online.target
+OnFailure=attendance-bridge-alert@%i.service
+
+[Service]
+Type=oneshot
+User=attendance-bridge
+Group=attendance-bridge
+EnvironmentFile=/etc/attendance-bridge/bridge.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/attendance-bridge/deploy/attendance-bridge-job %i
+# A bounded run; killing it commits nothing and leaves the checkpoint unchanged.
+TimeoutStartSec=2h
+StateDirectory=attendance-bridge
+StateDirectoryMode=0700
+UMask=0077
+
+# Hardening. Review against the host; the job needs network access, read access
+# to /etc/attendance-bridge and the checkout, and writes only its state directory.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes

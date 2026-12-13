@@ -46,7 +46,9 @@ Verify trusted TLS, log-view-only token scope, actual source-history coverage,
 and real delayed-event behavior. Define production retention and deployment
 procedures before enabling live persistence. External scheduling and alert
 delivery are not configured.
-See [acceptance evidence and pending checks](docs/validation-status.md).
+See [acceptance evidence and pending checks](docs/validation-status.md), the
+[pilot runbook](docs/pilot-runbook.md) for closing them on a testing VM, and
+[example systemd units](docs/scheduled-operation.md) for unattended operation.
 
 An unlock is not proof of physical passage. Unknown direction stays unknown.
 The collector does not calculate attendance or working time, synchronize identities,

@@ -1,0 +1,15 @@
+# Example only; see docs/scheduled-operation.md. Started by OnFailure= of
+# attendance-bridge@%i.service; reports the failed job, never event data.
+[Unit]
+Description=UniFi Access Attendance Collector failure alert: %i
+
+[Service]
+Type=oneshot
+User=attendance-bridge
+Group=attendance-bridge
+EnvironmentFile=/etc/attendance-bridge/bridge.env
+ExecStart=/opt/attendance-bridge/deploy/attendance-bridge-alert %i
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
